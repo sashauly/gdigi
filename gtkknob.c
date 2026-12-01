@@ -648,6 +648,8 @@ gtk_knob_motion_notify(GtkWidget *widget, GdkEventMotion *event) {
         window = gtk_widget_get_window(widget);
         if (event->is_hint || (event->window != window)) {
             GdkModifierType mods;
+            /* GdkDeviceManager was deprecated in GTK 3.20; use GdkSeat when
+             * available and keep the old path for older GTK 3 releases. */
 #if GTK_CHECK_VERSION(3,20,0)
             GdkSeat *seat = gdk_display_get_default_seat(gdk_window_get_display(window));
             GdkDevice *pointer = gdk_seat_get_pointer(seat);

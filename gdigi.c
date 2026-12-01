@@ -1259,6 +1259,9 @@ GList *get_current_preset()
  *
  *  \return FALSE on success, TRUE on error.
  **/
+/* TODO(unused): backup/restore/device-config helpers are not wired to the
+ * UI yet. Keep them compiled out of warning noise until those features are
+ * exposed; remove G_GNUC_UNUSED when they gain callers. */
 G_GNUC_UNUSED static gboolean create_backup_file(GFile *file, GError **error)
 {
     GFileOutputStream *output = NULL;

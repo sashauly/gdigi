@@ -25,6 +25,23 @@
 #include "images/gdigi_icon.h"
 #include "gdigi_xml.h"
 
+/*
+ * Deprecation notes for this file:
+ *
+ * - GtkStock was deprecated in GTK 3.10: GTK_STOCK_* button labels and
+ *   action icons have been replaced with literal labels. The visual stock
+ *   icons and translations are intentionally deferred; see the TODO next to
+ *   the action table below.
+ * - GtkUIManager/GtkActionGroup/GtkAction are deprecated in GTK 3.10 and are
+ *   still used here. Warnings are suppressed locally until the menu code is
+ *   migrated to GAction/GMenuModel.
+ * - gdk_pixbuf_new_from_inline() is deprecated; the icon is still compiled
+ *   into the binary as inline C data and warnings are suppressed locally.
+ *
+ * These are compatibility shims, not final API choices. Search for
+ * TODO(deprecation) before removing the suppressions.
+ */
+
 static gchar* MessageID_names[] = {
     [REQUEST_WHO_AM_I] = "REQUEST_WHO_AM_I",
     [RECEIVE_WHO_AM_I] = "RECEIVE_WHO_AM_I",
@@ -1427,6 +1444,9 @@ static void action_quit_cb(GtkAction *action)
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
 
+/* TODO(deprecation): these labels replaced GTK_STOCK_* entries because
+ * GtkStock is deprecated in GTK 3.10. Restore stock icons/translations or
+ * migrate the actions to GAction/GMenuModel with explicit icons. */
 static GtkActionEntry entries[] = {
     {"File", NULL, "_File"},
     {"Quit", NULL, "_Quit", "<control>Q", "Quit", G_CALLBACK(action_quit_cb)},
@@ -1491,6 +1511,11 @@ static void add_menubar(GtkWidget *window, GtkWidget *vbox)
     GtkActionGroup *actions;
     GError *error = NULL;
 
+    /* TODO(deprecation): GtkUIManager/GtkActionGroup/GtkAction are
+     * deprecated in GTK 3.10+. They still work in GTK3 and keep this code
+     * simple, but should be migrated to GMenuModel/GAction/GtkBuilder or
+     * GtkApplication menus before a GTK4 port. Warnings are intentionally
+     * silenced here until that migration is planned. */
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     actions = gtk_action_group_new("Actions");
     gtk_action_group_add_actions(actions, entries, n_entries, NULL);
@@ -1558,6 +1583,11 @@ void gui_create(Device *device)
     else
         gtk_window_set_title(GTK_WINDOW(window), "gdigi");
 
+    /* TODO(deprecation): gdk_pixbuf_new_from_inline is deprecated in
+     * GdkPixbuf 2.32+. gdigi currently ships the icon as inline C data
+     * (images/gdigi_icon.h). Replace with a runtime resource/load path
+     * (gdk_pixbuf_new_from_resource or gdk_pixbuf_new_from_file from an
+     * installed icon path) and drop the inline header when convenient. */
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     icon = gdk_pixbuf_new_from_inline(-1, gdigi_icon, FALSE, NULL);
     G_GNUC_END_IGNORE_DEPRECATIONS
