@@ -4512,8 +4512,7 @@ gchar *Positions[] = {
     [ COMP_POSITION ] = "Compressor",
     [ GNX3K_WHAM_POSITION ] = "Gnx3K Wham",
     [ DIST_POSITION ] = "Distortion",
-    [ AMP_CHANNEL_POSITION ] = "Amp Channel",
-    [ GNX_CHANNEL_POSITION ] = "Gnx Channel",
+    [ AMP_CHANNEL_POSITION ] = "Gnx Channel", /* same as GNX_CHANNEL_POSITION */
     [ AMP_A_POSITION ] = "Amp A",
     [ AMP_CAB_POSITION ] = "Amp Cab A",
     [ AMP_B_POSITION ] = "Amp B",
@@ -4531,9 +4530,8 @@ gchar *Positions[] = {
     [ LFO1_POSITION ] = "LFO 1",
     [ LFO2_POSITION ] = "LFO 2",
     [ EQ_A_POSITION ] = "EQ A",
-    [ EQ_B_POSITION ] = "EQ B",
+    [ EQ_B_POSITION ] = "Library B", /* same as LIB_POSITION_B */
     [ LIB_POSITION_A ] = "Library A",
-    [ LIB_POSITION_B ] = "Library B",
     [ AMP_LOOP_POSITION ] = "Amp Loop",
     [ STOMP_LOOP_POSITION ] = "Stomp Loop",
 };
@@ -4646,10 +4644,11 @@ static void modifier_group_free(ModifierGroup *modifier_group)
 
     int x;
     for (x=0; x<modifier_group->group_amt; x++) {
-        if (modifier_group->group[x].settings)
+        if (modifier_group->group[x].settings) {
             /* The settings for the EXP_POSITION are dynamically allocated. */
             modifier_settings_exp_free(modifier_group->group[x].settings);
             effect_settings_free(modifier_group->group[x].settings);
+        }
     }
     g_slice_free1(modifier_group->group_amt * sizeof(EffectGroup),
                   modifier_group->group);

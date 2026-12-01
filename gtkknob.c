@@ -648,8 +648,13 @@ gtk_knob_motion_notify(GtkWidget *widget, GdkEventMotion *event) {
         window = gtk_widget_get_window(widget);
         if (event->is_hint || (event->window != window)) {
             GdkModifierType mods;
+#if GTK_CHECK_VERSION(3,20,0)
+            GdkSeat *seat = gdk_display_get_default_seat(gdk_window_get_display(window));
+            GdkDevice *pointer = gdk_seat_get_pointer(seat);
+#else
             GdkDeviceManager *device_manager = gdk_display_get_device_manager(gdk_window_get_display(window));
             GdkDevice *pointer = gdk_device_manager_get_client_pointer(device_manager);
+#endif
 
             gdk_window_get_device_position(window, pointer, &x, &y, &mods);
             if (mods & GDK_BUTTON1_MASK) {
