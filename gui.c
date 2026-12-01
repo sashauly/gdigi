@@ -1549,7 +1549,9 @@ void gui_create(Device *device)
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "gdigi");
 
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     icon = gdk_pixbuf_new_from_inline(-1, gdigi_icon, FALSE, NULL);
+    G_GNUC_END_IGNORE_DEPRECATIONS
     gtk_window_set_icon(GTK_WINDOW(window), icon);
 
     vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
