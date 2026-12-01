@@ -18,23 +18,27 @@
 #include <gtk/gtk.h>
 #include <gio/gio.h>
 #include <getopt.h>
-#include <alsa/asoundlib.h>
+#include <poll.h>
+#include <errno.h>
+#include <string.h>
+#include <stdlib.h>
+#ifndef __APPLE__
 #include <alloca.h>
+#endif
 #include "gdigi.h"
 #include "gdigi_xml.h"
 #include "gui.h"
+#include "midi.h"
 
 static unsigned char device_id = 0x7F;
 static unsigned char family_id = 0x7F;
 unsigned char product_id = 0x7F;
 
-static snd_rawmidi_t *output = NULL;
-static snd_rawmidi_t *input = NULL;
 static char *device_port = NULL;
 
 static GQueue *message_queue = NULL;
-static GMutex *message_queue_mutex = NULL;
-static GCond *message_queue_cond = NULL;
+static GMutex message_queue_mutex;
+static GCond message_queue_cond;
 
 static guint DebugFlags;
 
@@ -240,40 +244,24 @@ static char calculate_checksum(gchar *array, gint length)
 }
 
 /**
- *  Opens MIDI device. This function modifies global input and output variables.
+ *  Opens MIDI device.
  *
  *  \return FALSE on success, TRUE on error.
  **/
 gboolean open_device()
 {
-    int err;
-
-    err = snd_rawmidi_open(&input, &output, device_port, SND_RAWMIDI_SYNC);
-    if (err) {
-        fprintf(stderr, "snd_rawmidi_open %s failed: %d\n", device_port, err);
-        return TRUE;
-    }
-
-    err = snd_rawmidi_nonblock(output, 0);
-    if (err) {
-        fprintf(stderr, "snd_rawmidi_nonblock failed: %d\n", err);
-        return TRUE;
-    }
-
-    snd_rawmidi_read(input, NULL, 0); /* trigger reading */
-
-    return FALSE;
+    return midi_open(device_port);
 }
 
 /**
  *  \param data data to be sent
  *  \param length data length
  *
- *  Sends data to device. This function uses global output variable.
+ *  Sends data to device.
  **/
 void send_data(char *data, int length)
 {
-    snd_rawmidi_write(output, data, length);
+    midi_send(data, length);
 }
 
 /**
@@ -438,9 +426,13 @@ void push_message(GString *msg)
                 g_string_free(ipv, TRUE);
             }
 
+#if !GTK_CHECK_VERSION(3,6,0)
             GDK_THREADS_ENTER();
+#endif
             apply_setting_param_to_gui(param);
+#if !GTK_CHECK_VERSION(3,6,0)
             GDK_THREADS_LEAVE();
+#endif
 
             setting_param_free(param);
             g_string_free(msg, TRUE);
@@ -454,9 +446,13 @@ void push_message(GString *msg)
             case NOTIFY_PRESET_MOVED:
                 if (str[11] == PRESETS_EDIT_BUFFER && str[12] == 0) {
 
+#if !GTK_CHECK_VERSION(3,6,0)
                     GDK_THREADS_ENTER();
+#endif
                     g_timeout_add(0, apply_current_preset_to_gui, NULL);
+#if !GTK_CHECK_VERSION(3,6,0)
                     GDK_THREADS_LEAVE();
+#endif
                     debug_msg(DEBUG_MSG2HOST,
                               "RECEIVE_DEVICE_NOTIFICATION: Loaded preset "
                               "%d from bank %d",
@@ -520,9 +516,13 @@ void push_message(GString *msg)
                           param->id,
                           param->position, param->value, "XXX");
 
+#if !GTK_CHECK_VERSION(3,6,0)
                 GDK_THREADS_ENTER();
+#endif
                 apply_setting_param_to_gui(param);
+#if !GTK_CHECK_VERSION(3,6,0)
                 GDK_THREADS_LEAVE();
+#endif
 
                 setting_param_free(param);
             } while ( (x < msg->len) && n < tot);
@@ -549,48 +549,52 @@ void push_message(GString *msg)
 
             g_string_free(msg, TRUE);
 
+#if !GTK_CHECK_VERSION(3,6,0)
             GDK_THREADS_ENTER();
+#endif
 
             create_modifier_group(EXP_POSITION, EXP_ASSIGN1);
             create_modifier_group(LFO1_POSITION, LFO_TYPE);
             create_modifier_group(LFO2_POSITION, LFO_TYPE);
 
+#if !GTK_CHECK_VERSION(3,6,0)
             GDK_THREADS_LEAVE();
+#endif
 
             return;
 
 
         default:
-            g_mutex_lock(message_queue_mutex);
+            g_mutex_lock(&message_queue_mutex);
             g_queue_push_tail(message_queue, msg);
-            g_cond_signal(message_queue_cond);
-            g_mutex_unlock(message_queue_mutex);
+            g_cond_signal(&message_queue_cond);
+            g_mutex_unlock(&message_queue_mutex);
             break;
     }
 }
 
 gpointer read_data_thread(gboolean *stop)
 {
-    /* This is mostly taken straight from alsa-utils-1.0.19 amidi/amidi.c
-       by Clemens Ladisch <clemens@ladisch.de> */
-    int err;
+    GString *string = NULL;
+#ifndef __APPLE__
     int npfds;
     struct pollfd *pfds;
-    GString *string = NULL;
 
-    npfds = snd_rawmidi_poll_descriptors_count(input);
+    npfds = midi_poll_descriptors_count();
+#ifdef __APPLE__
+    pfds = NULL;
+#else
     pfds = alloca(npfds * sizeof(struct pollfd));
-    snd_rawmidi_poll_descriptors(input, pfds, npfds);
+#endif
+    midi_poll_descriptors(pfds, npfds);
+#endif
 
     do {
         unsigned char buf[256];
         int i, length;
+        int err;
+#ifndef __APPLE__
         unsigned short revents;
-
-        /* SysEx messages can't contain bytes with 8th bit set.
-           memset our buffer to 0xFF, so if for some reason we'll
-           get out of reply bounds, we'll catch it */
-        memset(buf, '\0', sizeof(buf));
 
         err = poll(pfds, npfds, 200);
         if (err < 0 && errno == EINTR)
@@ -599,27 +603,38 @@ gpointer read_data_thread(gboolean *stop)
             g_error("poll failed: %s", strerror(errno));
             break;
         }
-        if ((err = snd_rawmidi_poll_descriptors_revents(input, pfds, npfds, &revents)) < 0) {
-            g_error("cannot get poll events: %s", snd_strerror(errno));
+        if ((err = midi_poll_descriptors_revents(pfds, npfds, &revents)) < 0) {
+            g_error("cannot get poll events: %s", strerror(-err));
             break;
         }
         if (revents & (POLLERR | POLLHUP))
             break;
         if (!(revents & POLLIN))
             continue;
+#else
+        struct pollfd pfd;
+        pfd.fd = midi_get_poll_fd();
+        pfd.events = POLLIN;
+        err = poll(&pfd, 1, 200);
+        if (err < 0 && errno == EINTR)
+            break;
+        if (err < 0) {
+            g_error("poll failed: %s", strerror(errno));
+            break;
+        }
+        if (!(pfd.revents & POLLIN))
+            continue;
+#endif
 
-        err = snd_rawmidi_read(input, buf, sizeof(buf));
+        err = midi_read(buf, sizeof(buf));
         if (err == -EAGAIN)
             continue;
         if (err < 0) {
-            g_error("cannot read: %s", snd_strerror(err));
+            g_error("cannot read from MIDI device");
             break;
         }
 
-        length = 0;
-        for (i = 0; i < err; ++i)
-            if ((unsigned char)buf[i] != 0xFE) /* ignore active sensing */
-                buf[length++] = buf[i];
+        length = err;
 
         i = 0;
 
@@ -709,7 +724,7 @@ GString *get_message_by_id(MessageID id)
     guint x, len;
     gboolean found = FALSE;
 
-    g_mutex_lock(message_queue_mutex);
+    g_mutex_lock(&message_queue_mutex);
     do {
         len = g_queue_get_length(message_queue);
         for (x = 0; x<len; x++) {
@@ -722,10 +737,10 @@ GString *get_message_by_id(MessageID id)
         }
 
         if (found == FALSE)
-            g_cond_wait(message_queue_cond, message_queue_mutex);
+            g_cond_wait(&message_queue_cond, &message_queue_mutex);
 
     } while (found == FALSE);
-    g_mutex_unlock(message_queue_mutex);
+    g_mutex_unlock(&message_queue_mutex);
 
     unpack_message(data);
 
@@ -1129,7 +1144,7 @@ GList *get_message_list(MessageID id)
     gboolean found = FALSE;
     gboolean done = FALSE;
 
-    g_mutex_lock(message_queue_mutex);
+    g_mutex_lock(&message_queue_mutex);
     do {
         len = g_queue_get_length(message_queue);
 
@@ -1168,7 +1183,7 @@ GList *get_message_list(MessageID id)
                 debug_msg(DEBUG_VERBOSE, "%d messages left", amt);
                 data = g_queue_pop_nth(message_queue, x);
                 if (data == NULL) {
-                    g_cond_wait(message_queue_cond, message_queue_mutex);
+                    g_cond_wait(&message_queue_cond, &message_queue_mutex);
                 } else {
                     unpack_message(data);
                     list = g_list_append(list, data);
@@ -1179,10 +1194,10 @@ GList *get_message_list(MessageID id)
             done = TRUE;
         } else {
             /* id not found in message queue */
-            g_cond_wait(message_queue_cond, message_queue_mutex);
+            g_cond_wait(&message_queue_cond, &message_queue_mutex);
         }
     } while (done == FALSE);
-    g_mutex_unlock(message_queue_mutex);
+    g_mutex_unlock(&message_queue_mutex);
 
     return list;
 }
@@ -1219,7 +1234,7 @@ GList *get_current_preset()
  *
  *  \return FALSE on success, TRUE on error.
  **/
-static gboolean create_backup_file(GFile *file, GError **error)
+G_GNUC_UNUSED static gboolean create_backup_file(GFile *file, GError **error)
 {
     GFileOutputStream *output = NULL;
     GList *list = NULL, *iter = NULL;
@@ -1302,7 +1317,7 @@ static gboolean create_backup_file(GFile *file, GError **error)
  *
  *  \return FALSE on success, TRUE on error.
  **/
-static gboolean restore_backup_file(const gchar *filename, GError **error)
+G_GNUC_UNUSED static gboolean restore_backup_file(const gchar *filename, GError **error)
 {
     gchar *data;
     gsize length;
@@ -1383,7 +1398,7 @@ static gboolean request_who_am_i(unsigned char *device_id, unsigned char *family
     return FALSE;
 }
 
-static void request_device_configuration()
+G_GNUC_UNUSED static void request_device_configuration()
 {
     gint os_major, os_minor;
     gint cpu_major, cpu_minor;
@@ -1458,20 +1473,8 @@ static GOptionEntry options[] = {
  **/
 static gint get_digitech_devices(GList **devices)
 {
-    gint card_num = -1;
-    gint number = 0;
-
-    while (!snd_card_next(&card_num) && (card_num > -1)) {
-        char* name;
-        snd_card_get_longname(card_num, &name);
-        if (strspn(name,"DigiTech") > 0) {
-            number++;
-            *devices = g_list_append(*devices, GINT_TO_POINTER(card_num));
-        }
-        free(name);
-    }
-
-    return number;
+    *devices = midi_list_devices();
+    return g_list_length(*devices);
 }
 
 int main(int argc, char *argv[]) {
@@ -1480,8 +1483,9 @@ int main(int argc, char *argv[]) {
     static gboolean stop_read_thread = FALSE;
     GThread *read_thread = NULL;
 
+#if !GLIB_CHECK_VERSION(2,32,0)
     g_thread_init(NULL);
-    gdk_threads_init();
+#endif
 
     context = g_option_context_new(NULL);
     g_option_context_add_main_entries(context, options, NULL);
@@ -1512,9 +1516,8 @@ int main(int argc, char *argv[]) {
             }
         }
         device = g_list_nth(devices, chosen_device);
-        device_port = g_strdup_printf("hw:%d,0,0",
-                                      GPOINTER_TO_INT(device->data));
-        g_list_free(devices);
+        device_port = g_strdup((gchar *)device->data);
+        midi_free_device_list(devices);
         debug_msg(DEBUG_STARTUP, "Found device %s.", device_port);
     } else {
         debug_msg(DEBUG_STARTUP, "Using device %s.", device_port);
@@ -1526,11 +1529,15 @@ int main(int argc, char *argv[]) {
         show_error_message(NULL, "Failed to open MIDI device");
     } else {
         message_queue = g_queue_new();
-        message_queue_mutex = g_mutex_new();
-        message_queue_cond = g_cond_new();
+        g_mutex_init(&message_queue_mutex);
+        g_cond_init(&message_queue_cond);
+#if GLIB_CHECK_VERSION(2,32,0)
+        read_thread = g_thread_new("read-data", (GThreadFunc)read_data_thread, &stop_read_thread);
+#else
         read_thread = g_thread_create((GThreadFunc)read_data_thread,
                                       &stop_read_thread,
                                       TRUE, NULL);
+#endif
 
         if (request_who_am_i(&device_id, &family_id, &product_id) == FALSE) {
             show_error_message(NULL, "No suitable reply from device");
@@ -1562,9 +1569,8 @@ int main(int argc, char *argv[]) {
         g_thread_join(read_thread);
     }
 
-    if (message_queue_mutex != NULL) {
-        g_mutex_free(message_queue_mutex);
-    }
+    g_mutex_clear(&message_queue_mutex);
+    g_cond_clear(&message_queue_cond);
 
     if (message_queue != NULL && g_queue_get_length(message_queue)) {
         g_warning("%d unread messages in queue",
@@ -1573,15 +1579,7 @@ int main(int argc, char *argv[]) {
         g_queue_free(message_queue);
     }
 
-    if (output != NULL) {
-        snd_rawmidi_drain(output);
-        snd_rawmidi_close(output);
-    }
-
-    if (input != NULL) {
-        snd_rawmidi_drain(input);
-        snd_rawmidi_close(input);
-    }
+    midi_close();
 
     return EXIT_SUCCESS;
 }

@@ -17,7 +17,6 @@
 #include <gtk/gtk.h>
 #include <glib-object.h>
 #include <string.h>
-#include <alsa/asoundlib.h>
 #include "gdigi.h"
 #include "gui.h"
 #include "effects.h"
@@ -1084,8 +1083,8 @@ static void show_store_preset_window(GtkWidget *window, gchar *default_name)
     dialog = gtk_dialog_new_with_buttons("Store preset",
                                          GTK_WINDOW(window),
                                          GTK_DIALOG_DESTROY_WITH_PARENT,
-                                         GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                         GTK_STOCK_OK, GTK_RESPONSE_ACCEPT,
+                                         "_Cancel", GTK_RESPONSE_CANCEL,
+                                         "_OK", GTK_RESPONSE_ACCEPT,
                                          NULL);
 
     vbox = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
@@ -1227,8 +1226,8 @@ static void action_open_preset_cb(GtkAction *action)
 
     dialog = gtk_file_chooser_dialog_new("Open Preset", GTK_WINDOW(window),
                                          GTK_FILE_CHOOSER_ACTION_OPEN,
-                                         GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                         GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
+                                         "_Cancel", GTK_RESPONSE_CANCEL,
+                                         "_Open", GTK_RESPONSE_ACCEPT,
                                          NULL);
 
     GtkFileFilter *filter;
@@ -1367,8 +1366,8 @@ static void action_save_preset_cb(GtkAction *action)
 
     dialog = gtk_file_chooser_dialog_new("Save Preset", GTK_WINDOW(window),
                                          GTK_FILE_CHOOSER_ACTION_SAVE,
-                                         GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                         GTK_STOCK_SAVE, GTK_RESPONSE_ACCEPT,
+                                         "_Cancel", GTK_RESPONSE_CANCEL,
+                                         "_Save", GTK_RESPONSE_ACCEPT,
                                          NULL);
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
         gchar *filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
@@ -1426,13 +1425,13 @@ static void action_quit_cb(GtkAction *action)
 
 static GtkActionEntry entries[] = {
     {"File", NULL, "_File"},
-    {"Quit", GTK_STOCK_QUIT, "_Quit", "<control>Q", "Quit", G_CALLBACK(action_quit_cb)},
+    {"Quit", NULL, "_Quit", "<control>Q", "Quit", G_CALLBACK(action_quit_cb)},
     {"Preset", NULL, "_Preset"},
     {"Store", NULL, "_Store Preset to Device", "<control>D", "Store Preset to Device", G_CALLBACK(action_store_cb)},
-    {"Load", GTK_STOCK_OPEN, "_Load Preset from File", "<control>O", "Load Preset from File", G_CALLBACK(action_open_preset_cb)},
-    {"Save", GTK_STOCK_SAVE, "_Save Preset to File", "<control>S", "Save Preset to File", G_CALLBACK(action_save_preset_cb)},
+    {"Load", NULL, "_Load Preset from File", "<control>O", "Load Preset from File", G_CALLBACK(action_open_preset_cb)},
+    {"Save", NULL, "_Save Preset to File", "<control>S", "Save Preset to File", G_CALLBACK(action_save_preset_cb)},
     {"Help", NULL, "_Help"},
-    {"About", GTK_STOCK_ABOUT, "_About", "<control>A", "About", G_CALLBACK(action_show_about_dialog_cb)},
+    {"About", NULL, "_About", "<control>A", "About", G_CALLBACK(action_show_about_dialog_cb)},
 };
 static guint n_entries = G_N_ELEMENTS(entries);
 
@@ -1468,7 +1467,9 @@ static void add_action_data(GtkUIManager *ui, const gchar *path, GtkWidget *wind
 {
     GtkAction *action;
 
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     action = gtk_ui_manager_get_action(ui, path);
+    G_GNUC_END_IGNORE_DEPRECATIONS
     g_return_if_fail(action != NULL);
 
     g_object_set_data(G_OBJECT(action), "window", window);
@@ -1486,6 +1487,7 @@ static void add_menubar(GtkWidget *window, GtkWidget *vbox)
     GtkActionGroup *actions;
     GError *error = NULL;
 
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     actions = gtk_action_group_new("Actions");
     gtk_action_group_add_actions(actions, entries, n_entries, NULL);
 
@@ -1502,6 +1504,7 @@ static void add_menubar(GtkWidget *window, GtkWidget *vbox)
     gtk_box_pack_start(GTK_BOX(vbox),
                        gtk_ui_manager_get_widget(ui, "/MenuBar"),
                        FALSE, FALSE, 0);
+    G_GNUC_END_IGNORE_DEPRECATIONS
 
     add_action_data(ui, "/MenuBar/File/Quit", window);
     add_action_data(ui, "/MenuBar/Preset/Store", window);
@@ -1635,8 +1638,8 @@ gboolean unsupported_device_dialog(Device **device)
 
     dialog = gtk_dialog_new_with_buttons("Unsupported device",
                                          NULL, GTK_DIALOG_MODAL,
-                                         GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                         GTK_STOCK_OK, GTK_RESPONSE_ACCEPT,
+                                         "_Cancel", GTK_RESPONSE_CANCEL,
+                                         "_OK", GTK_RESPONSE_ACCEPT,
                                          NULL);
 
     vbox = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
@@ -1688,8 +1691,8 @@ gint select_device_dialog (GList *devices)
 
     dialog = gtk_dialog_new_with_buttons("Select Digitech device",
                                          NULL, GTK_DIALOG_MODAL,
-                                         GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                         GTK_STOCK_OK, GTK_RESPONSE_ACCEPT,
+                                         "_Cancel", GTK_RESPONSE_CANCEL,
+                                         "_OK", GTK_RESPONSE_ACCEPT,
                                          NULL);
 
     vbox = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
@@ -1700,9 +1703,7 @@ gint select_device_dialog (GList *devices)
     combo_box = gtk_combo_box_text_new();
     device = g_list_first(devices);
     while (device != NULL) {
-        char *name;
-
-        snd_card_get_longname(GPOINTER_TO_INT(device->data), &name);
+        char *name = (char *)device->data;
         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo_box), NULL, name);
 
         device = g_list_next(device);
