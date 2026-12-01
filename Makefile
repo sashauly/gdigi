@@ -9,9 +9,11 @@ INC_DIR := include
 BUILD_DIR := build
 IMAGE_DIR := images
 
-SRCS := $(SRC_DIR)/gdigi.c $(SRC_DIR)/gui.c $(SRC_DIR)/effects.c \
-        $(SRC_DIR)/preset.c $(SRC_DIR)/preset_xml.c $(SRC_DIR)/gtkknob.c \
-        $(SRC_DIR)/midi.c
+SRCS := $(SRC_DIR)/gdigi.c \
+        $(SRC_DIR)/core/core.c $(SRC_DIR)/core/effects.c \
+        $(SRC_DIR)/core/preset.c $(SRC_DIR)/core/preset_xml.c \
+        $(SRC_DIR)/core/midi.c \
+        $(SRC_DIR)/ui/gui.c $(SRC_DIR)/ui/gtkknob.c
 OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 DEPFILES := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/.%.m,$(SRCS))
 
@@ -39,13 +41,22 @@ all: gdigi compile_commands.json
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
+MJ_SUPPORTED := $(shell $(CC) -x c -MJ /dev/null -c /dev/null -o /dev/null >/dev/null 2>&1 && echo 1)
+ifeq ($(MJ_SUPPORTED),1)
+MJ_FLAG = -MJ $(BUILD_DIR)/$*.o.json
+else
+MJ_FLAG =
+endif
+
 $(BUILD_DIR)/%.o : $(SRC_DIR)/%.c | $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -MJ $(BUILD_DIR)/$*.o.json -c $< -o $@
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MJ_FLAG) -c $< -o $@
 
 # gui.c includes the generated icon header
-$(BUILD_DIR)/gui.o: $(ICON_HEADER)
+$(BUILD_DIR)/ui/gui.o: $(ICON_HEADER)
 
 $(BUILD_DIR)/.%.m : $(SRC_DIR)/%.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -M -MF $@ -MG $<
 
 gdigi: $(OBJS) $(ICON_HEADER)
@@ -61,7 +72,7 @@ format:
 	clang-format -i $(SRCS) $(wildcard include/*.h)
 
 clean:
-	rm -f $(BUILD_DIR)/*.o $(BUILD_DIR)/*.o.json
+	rm -rf $(BUILD_DIR)
 
 distclean : clean
 	rm -f $(BUILD_DIR)/.*.m
