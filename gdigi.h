@@ -1131,6 +1131,7 @@ typedef struct {
 } SettingGenetx;
 
 void send_message(gint procedure, gchar *data, gint len);
+gboolean gdigi_device_connected(void);
 MessageID get_message_id(GString *msg);
 void append_value(GString *msg, guint value);
 GString *get_message_by_id(MessageID id);

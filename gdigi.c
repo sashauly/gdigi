@@ -35,6 +35,7 @@ static unsigned char family_id = 0x7F;
 unsigned char product_id = 0x7F;
 
 static char *device_port = NULL;
+static gboolean device_connected = FALSE;
 
 static GQueue *message_queue = NULL;
 static GMutex message_queue_mutex;
@@ -261,6 +262,8 @@ gboolean open_device()
  **/
 void send_data(char *data, int length)
 {
+    if (!device_connected)
+        return;
     midi_send(data, length);
 }
 
@@ -724,8 +727,15 @@ GString *get_message_by_id(MessageID id)
     guint x, len;
     gboolean found = FALSE;
 
+    if (!device_connected)
+        return NULL;
+
     g_mutex_lock(&message_queue_mutex);
     do {
+        if (!device_connected) {
+            g_mutex_unlock(&message_queue_mutex);
+            return NULL;
+        }
         len = g_queue_get_length(message_queue);
         for (x = 0; x<len; x++) {
             data = g_queue_peek_nth(message_queue, x);
@@ -1144,8 +1154,16 @@ GList *get_message_list(MessageID id)
     gboolean found = FALSE;
     gboolean done = FALSE;
 
+    if (!device_connected)
+        return NULL;
+
     g_mutex_lock(&message_queue_mutex);
     do {
+        if (!device_connected) {
+            g_mutex_unlock(&message_queue_mutex);
+            message_list_free(list);
+            return NULL;
+        }
         len = g_queue_get_length(message_queue);
 
         for (x = 0; x<len && (found == FALSE); x++) {
@@ -1184,6 +1202,11 @@ GList *get_message_list(MessageID id)
                 data = g_queue_pop_nth(message_queue, x);
                 if (data == NULL) {
                     g_cond_wait(&message_queue_cond, &message_queue_mutex);
+                    if (!device_connected) {
+                        g_mutex_unlock(&message_queue_mutex);
+                        message_list_free(list);
+                        return NULL;
+                    }
                 } else {
                     unpack_message(data);
                     list = g_list_append(list, data);
@@ -1222,6 +1245,8 @@ void message_list_free(GList *list)
  **/
 GList *get_current_preset()
 {
+    if (!device_connected)
+        return NULL;
     send_message(REQUEST_PRESET, "\x04\x00", 2);
     return get_message_list(RECEIVE_PRESET_START);
 }
@@ -1477,6 +1502,22 @@ static gint get_digitech_devices(GList **devices)
     return g_list_length(*devices);
 }
 
+gboolean gdigi_device_connected(void)
+{
+    return device_connected;
+}
+
+static void stop_reader_thread(GThread **thread, gboolean *stop)
+{
+    if (*thread == NULL)
+        return;
+
+    *stop = TRUE;
+    g_thread_join(*thread);
+    *thread = NULL;
+    *stop = FALSE;
+}
+
 int main(int argc, char *argv[]) {
     GError *error = NULL;
     GOptionContext *context;
@@ -1498,84 +1539,108 @@ int main(int argc, char *argv[]) {
         exit(EXIT_FAILURE);
     }
 
-    if (device_port == NULL) {
-        /* port not given explicitly in commandline - search for devices */
-        GList *devices = NULL;
-        GList *device = NULL;
-        int    num_devices = 0;
-        int    chosen_device = 0;
-        if ((num_devices = get_digitech_devices(&devices)) <= 0) {
-            g_warning("Couldn't find DigiTech devices!");
-            exit(EXIT_FAILURE);
-        }
-        if (num_devices > 1) {
-            chosen_device = select_device_dialog(devices);
-            if (chosen_device < 0) {
-                show_error_message(NULL, "No device chosen");
-                exit(EXIT_FAILURE);
-            }
-        }
-        device = g_list_nth(devices, chosen_device);
-        device_port = g_strdup((gchar *)device->data);
-        midi_free_device_list(devices);
-        debug_msg(DEBUG_STARTUP, "Found device %s.", device_port);
-    } else {
-        debug_msg(DEBUG_STARTUP, "Using device %s.", device_port);
-    }
-
     g_option_context_free(context);
 
-    if (open_device() == TRUE) {
-        show_error_message(NULL, "Failed to open MIDI device");
-    } else {
-        message_queue = g_queue_new();
-        g_mutex_init(&message_queue_mutex);
-        g_cond_init(&message_queue_cond);
+    g_mutex_init(&message_queue_mutex);
+    g_cond_init(&message_queue_cond);
+
+    {
+        Device *device = NULL;
+        gboolean have_device = FALSE;
+
+        if (device_port != NULL) {
+            debug_msg(DEBUG_STARTUP, "Using device %s.", device_port);
+            have_device = TRUE;
+        } else {
+            GList *devices = NULL;
+            int num_devices = get_digitech_devices(&devices);
+            if (num_devices > 0) {
+                int chosen_device = 0;
+                if (num_devices > 1) {
+                    chosen_device = select_device_dialog(devices);
+                    if (chosen_device < 0) {
+                        midi_free_device_list(devices);
+                        show_error_message(NULL, "No device chosen");
+                        exit(EXIT_FAILURE);
+                    }
+                }
+                device_port = g_strdup((gchar *)g_list_nth(devices, chosen_device)->data);
+                debug_msg(DEBUG_STARTUP, "Found device %s.", device_port);
+                have_device = TRUE;
+            } else {
+                g_message("No DigiTech device found; starting in offline mode");
+            }
+            midi_free_device_list(devices);
+        }
+
+        if (have_device) {
+            if (open_device() == TRUE) {
+                show_error_message(NULL, "Failed to open MIDI device; starting in offline mode");
+                g_free(device_port);
+                device_port = NULL;
+            } else {
+                message_queue = g_queue_new();
+                device_connected = TRUE;
 #if GLIB_CHECK_VERSION(2,32,0)
-        read_thread = g_thread_new("read-data", (GThreadFunc)read_data_thread, &stop_read_thread);
+                read_thread = g_thread_new("read-data", (GThreadFunc)read_data_thread, &stop_read_thread);
 #else
-        read_thread = g_thread_create((GThreadFunc)read_data_thread,
-                                      &stop_read_thread,
-                                      TRUE, NULL);
+                read_thread = g_thread_create((GThreadFunc)read_data_thread,
+                                              &stop_read_thread,
+                                              TRUE, NULL);
 #endif
 
-        if (request_who_am_i(&device_id, &family_id, &product_id) == FALSE) {
-            show_error_message(NULL, "No suitable reply from device");
-        } else {
-            Device *device = NULL;
-
-            if (get_device_info(device_id, family_id, product_id, &device) == FALSE) {
-                if (unsupported_device_dialog(&device) == FALSE) {
-                    g_message("Shutting down");
+                if (request_who_am_i(&device_id, &family_id, &product_id) == FALSE) {
+                    show_error_message(NULL, "No suitable reply from device; starting in offline mode");
+                    device_connected = FALSE;
+                    stop_reader_thread(&read_thread, &stop_read_thread);
+                    midi_close();
+                } else if (get_device_info(device_id, family_id, product_id, &device) == FALSE) {
+                    if (unsupported_device_dialog(&device) == FALSE) {
+                        g_message("Unsupported device; starting in offline mode");
+                        device_connected = FALSE;
+                        stop_reader_thread(&read_thread, &stop_read_thread);
+                        midi_close();
+                        device = NULL;
+                    }
                 }
             }
-
-            if (device != NULL) {
-                /* enable GUI mode */
-                set_option(GUI_MODE_ON_OFF, GLOBAL_POSITION, 1);
-
-                gui_create(device);
-                gtk_main();
-                gui_free();
-
-                /* disable GUI mode */
-                set_option(GUI_MODE_ON_OFF, GLOBAL_POSITION, 0);
-            }
         }
-    }
 
-    if (read_thread != NULL) {
-        stop_read_thread = TRUE;
-        g_thread_join(read_thread);
+        if (device == NULL) {
+            /* No connected device: open the GUI in offline mode using the first
+             * supported device layout. This keeps the app usable for preset/UI
+             * inspection on machines without hardware attached. Device-specific
+             * controls that require live MIDI will be inactive until connected. */
+            extern Device *supported_devices[];
+            device = supported_devices[0];
+        }
+
+        if (device_connected)
+            set_option(GUI_MODE_ON_OFF, GLOBAL_POSITION, 1);
+
+        gui_create(device);
+        gtk_main();
+        gui_free();
+
+        if (device_connected) {
+            set_option(GUI_MODE_ON_OFF, GLOBAL_POSITION, 0);
+            device_connected = FALSE;
+            g_mutex_lock(&message_queue_mutex);
+            g_cond_broadcast(&message_queue_cond);
+            g_mutex_unlock(&message_queue_mutex);
+            stop_reader_thread(&read_thread, &stop_read_thread);
+        }
     }
 
     g_mutex_clear(&message_queue_mutex);
     g_cond_clear(&message_queue_cond);
 
-    if (message_queue != NULL && g_queue_get_length(message_queue)) {
-        g_warning("%d unread messages in queue",
-                  g_queue_get_length(message_queue));
-        g_queue_foreach(message_queue, (GFunc) message_free_func, NULL);
+    if (message_queue != NULL) {
+        if (g_queue_get_length(message_queue)) {
+            g_warning("%d unread messages in queue",
+                      g_queue_get_length(message_queue));
+            g_queue_foreach(message_queue, (GFunc) message_free_func, NULL);
+        }
         g_queue_free(message_queue);
     }
 

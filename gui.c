@@ -25,7 +25,6 @@
 #include "images/gdigi_icon.h"
 #include "gdigi_xml.h"
 
-
 static gchar* MessageID_names[] = {
     [REQUEST_WHO_AM_I] = "REQUEST_WHO_AM_I",
     [RECEIVE_WHO_AM_I] = "RECEIVE_WHO_AM_I",
@@ -430,7 +429,10 @@ static void apply_preset_to_gui(Preset *preset)
 static void apply_current_preset()
 {
     GList *list = get_current_preset();
-    Preset *preset = create_preset_from_data(list);
+    Preset *preset;
+    if (list == NULL)
+        return;
+    preset = create_preset_from_data(list);
     message_list_free(list);
     apply_preset_to_gui(preset);
     preset_free(preset);
@@ -993,7 +995,6 @@ static void fill_store_with_presets(GtkTreeStore *model, guint bank, gchar *name
     int x;
 
     GStrv presets = query_preset_names(bank);
-    g_return_if_fail(presets != NULL);
 
     gtk_tree_store_append(model, &iter, NULL);
     gtk_tree_store_set(model, &iter,
@@ -1001,6 +1002,9 @@ static void fill_store_with_presets(GtkTreeStore *model, guint bank, gchar *name
                        PRESET_NUMBER_COLUMN, -1,
                        PRESET_BANK_COLUMN, -1,
                        -1);
+
+    if (presets == NULL)
+        return;
 
     for (x=0; x<g_strv_length(presets); x++) {
         gchar *tmp = g_strdup_printf("%d - %s", x+1, presets[x]);
@@ -1547,7 +1551,12 @@ void gui_create(Device *device)
     gint i;
 
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(window), "gdigi");
+    if (!gdigi_device_connected())
+        gtk_window_set_title(GTK_WINDOW(window), "gdigi (offline)");
+    else if (device && device->name)
+        gtk_window_set_title(GTK_WINDOW(window), device->name);
+    else
+        gtk_window_set_title(GTK_WINDOW(window), "gdigi");
 
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     icon = gdk_pixbuf_new_from_inline(-1, gdigi_icon, FALSE, NULL);
