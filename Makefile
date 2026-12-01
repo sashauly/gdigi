@@ -4,8 +4,24 @@ EXTRA_LDFLAGS ?=
 PKG_CONFIG ?= pkg-config
 UNAME_S := $(shell uname -s)
 
+SRC_DIR := src
+INC_DIR := include
+BUILD_DIR := build
+IMAGE_DIR := images
+
+SRCS := $(SRC_DIR)/gdigi.c $(SRC_DIR)/gui.c $(SRC_DIR)/effects.c \
+        $(SRC_DIR)/preset.c $(SRC_DIR)/preset_xml.c $(SRC_DIR)/gtkknob.c \
+        $(SRC_DIR)/midi.c
+OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
+DEPFILES := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/.%.m,$(SRCS))
+
+CPPFLAGS := -I$(INC_DIR) -I. $(EXTRA_CPPFLAGS)
 CFLAGS := $(shell $(PKG_CONFIG) --cflags glib-2.0 gio-2.0 gtk+-3.0 libxml-2.0) -Wall -g -ansi -std=c99 $(EXTRA_CFLAGS)
 LDFLAGS = $(EXTRA_LDFLAGS)
+
+ifeq ($(STRICT),1)
+CFLAGS += -Wextra -Wpedantic -Werror
+endif
 LDADD := $(shell $(PKG_CONFIG) --libs glib-2.0 gio-2.0 gtk+-3.0 gthread-2.0 libxml-2.0) -lexpat -lm
 
 ifeq ($(UNAME_S),Darwin)
@@ -15,43 +31,55 @@ LDFLAGS += -Wl,--as-needed
 LDADD += -lasound
 endif
 
-OBJECTS = gdigi.o midi.o gui.o effects.o preset.o gtkknob.o preset_xml.o
-DEPFILES = $(foreach m,$(OBJECTS:.o=),.$(m).m)
+ICON_HEADER := $(IMAGE_DIR)/gdigi_icon.h
 
 .PHONY : clean distclean all
-%.o : %.c
-	$(CC) $(CFLAGS) -c $<
+all: gdigi compile_commands.json
 
-.%.m : %.c
-	$(CC) $(CFLAGS) -M -MF $@ -MG $<
+$(BUILD_DIR):
+	mkdir -p $(BUILD_DIR)
 
-all: gdigi
+$(BUILD_DIR)/%.o : $(SRC_DIR)/%.c | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MJ $(BUILD_DIR)/$*.o.json -c $< -o $@
 
-gdigi: $(OBJECTS)
-	$(CC) $(LDFLAGS) -o $@ $+ $(LDADD)
+# gui.c includes the generated icon header
+$(BUILD_DIR)/gui.o: $(ICON_HEADER)
 
-images/gdigi_icon.h: images/icon.png
+$(BUILD_DIR)/.%.m : $(SRC_DIR)/%.c | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -M -MF $@ -MG $<
+
+gdigi: $(OBJS) $(ICON_HEADER)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDADD)
+
+$(ICON_HEADER): $(IMAGE_DIR)/icon.png
 	gdk-pixbuf-csource --raw --name=gdigi_icon $< > $@
 
+compile_commands.json: $(OBJS)
+	python3 scripts/gen_compile_commands.py
+
+format:
+	clang-format -i $(SRCS) $(wildcard include/*.h)
+
 clean:
-	rm -f *.o
+	rm -f $(BUILD_DIR)/*.o $(BUILD_DIR)/*.o.json
 
 distclean : clean
-	rm -f .*.m
-	rm -f images/gdigi_icon.h
-	rm -f gdigi
+	rm -f $(BUILD_DIR)/.*.m
+	rm -f $(ICON_HEADER)
+	rm -f gdigi compile_commands.json
 
 install: gdigi
 	install gdigi $(DESTDIR)/usr/bin
-	install -m 0644 gdigi.desktop $(DESTDIR)/usr/share/applications/
-	install -m 0644 images/gdigi.png $(DESTDIR)/usr/share/icons/
+	install -m 0644 data/gdigi.desktop $(DESTDIR)/usr/share/applications/
+	install -m 0644 $(IMAGE_DIR)/gdigi.png $(DESTDIR)/usr/share/icons/
+	install -m 0644 docs/man/gdigi.1 $(DESTDIR)/usr/share/man/man1/
 
 NODEP_TARGETS := clean distclean
 depinc := 1
 ifneq (,$(filter $(NODEP_TARGETS),$(MAKECMDGOALS)))
 depinc := 0
 endif
-ifneq (,$(fitler-out $(NODEP_TARGETS),$(MAKECMDGOALS)))
+ifneq (,$(filter-out $(NODEP_TARGETS),$(MAKECMDGOALS)))
 depinc := 1
 endif
 

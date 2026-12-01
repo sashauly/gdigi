@@ -66,3 +66,15 @@ gdigi --device="DigiTech RP355"
 
 When no device is specified, gdigi auto-detects connected DigiTech devices. If none are found, it stays open in offline mode using the first supported device layout; device-specific controls that require live MIDI remain inactive until a device is connected.
 
+### Development
+
+Sources live in `src/`, headers in `include/`. Besides `make`, a CMake build is available:
+
+``` sh
+cmake -S . -B build-cmake
+cmake --build build-cmake
+```
+
+Optional strict warnings: `make STRICT=1` or `cmake -S . -B build-cmake -DGIGI_STRICT=ON`.
+Format code with `make format`. VS Code settings are provided in `.vscode/`.
+

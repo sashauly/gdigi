@@ -1,0 +1,13 @@
+-make complete gui (expression pedal settings, usb settings, effect level, preset level)
+-handling presets (saving, exporting to xml patches)
+-buildsystem (install knob.png to share dir, don't use inline knob pixbuf)
+-various fixes to MIDI IN messages handling
+-optimizations
+
+## Modern dev environment (added)
+- Build: `make` (objects in build/), `make STRICT=1` for -Wextra -Wpedantic -Werror.
+- CMake: `cmake -S . -B build-cmake [-DGIGI_STRICT=ON]`.
+- Format: `make format` (clang-format).
+- VS Code: clangd + CMake Tools configured in .vscode/.
+- Strict mode currently fails on pre-existing warnings (unused params, sign
+  comparisons, missing prototypes); fix those to make STRICT=1 pass.

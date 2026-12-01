@@ -4,15 +4,15 @@ gdigi is a small C99/GTK3 MIDI SysEx editor for DigiTech pedals. There is no tes
 
 ## Build and verification
 
-- `make` builds `./gdigi`. CI (Linux only, `.travis.yml`) runs `make` with both `clang` and `gcc`; on macOS use `make PKG_CONFIG=pkgconf` (needed for the CoreMIDI path).
+- `make` builds `./gdigi` (sources in `src/`, objects in `build/`). A modern alternative is `cmake -S . -B build-cmake && cmake --build build-cmake` (see `CMakeLists.txt`). CI runs via `.github/workflows/ci.yml` on Ubuntu/macOS with gcc/clang. On macOS use `make PKG_CONFIG=pkgconf` (needed for the CoreMIDI path).
 - Flags are `-Wall -g -ansi -std=c99` (C99 wins over `-ansi`). Tree is clean under `-Wall`, but `-Wextra -Werror` currently fails; don't add stricter flags without fixing the callers first.
-- `make clean` deletes only `*.o`; `make distclean` also deletes hidden depfiles (`.<name>.m`), the generated `images/gdigi_icon.h`, and the binary. Depfiles are generated via `cc -M -MF ... -MG`; a missing `images/gdigi_icon.h` is what triggers its generation rule.
-- `make install` honors `$(DESTDIR)` but does no `mkdir -p`; it installs the binary, desktop file, and `images/gdigi.png` — no manpage, no `uninstall` target.
+- `make clean` removes `build/*.o`; `make distclean` also removes depfiles, `images/gdigi_icon.h`, the binary, and `compile_commands.json`. `make format` runs clang-format. `make STRICT=1` enables -Wextra -Wpedantic -Werror (currently fails).
+- `make install` honors `$(DESTDIR)` but does no `mkdir -p`; it installs the binary, desktop file, icon, and manpage — no `uninstall` target.
 - pkg-config modules: `glib-2.0 gio-2.0 gtk+-3.0 gthread-2.0 libxml-2.0`, plus `-lexpat -lm`; Linux links `-lasound`, macOS links CoreMIDI/CoreFoundation. Override with `CC`, `PKG_CONFIG`, `EXTRA_CFLAGS`, `EXTRA_LDFLAGS`.
 
 ## Structure and wiring
 
-- `gdigi.c` owns `main()`, option parsing, device discovery, and SysEx pack/unpack; `gui.c` builds the GTK UI; `effects.c` holds the large per-product effect/parameter tables; `preset.c`/`preset_xml.c` handle preset XML; `gtkknob.c` is the custom knob widget.
+- Sources live under `src/` (`gdigi.c` owns `main()`, option parsing, device discovery, and SysEx pack/unpack; `gui.c` builds the GTK UI; `effects.c` holds the large per-product effect/parameter tables; `preset.c`/`preset_xml.c` handle preset XML; `gtkknob.c` is the custom knob widget) and headers under `include/`. Build artifacts go to `build/`.
 - `midi.c` only dispatches: it textually `#include`s `midi_coremidi.c` on macOS or `midi_alsa.c` elsewhere. Backends are not separate compilation units; their API is in `midi.h`.
 - `images/gdigi_icon.h` is generated from `images/icon.png` by `gdk-pixbuf-csource --raw --name=gdigi_icon` and is gitignored. Root `knob.h` is a checked-in PNG byte array with no Makefile regeneration rule.
 - Each setting reduces to an ID, position, and value. `HACKING` documents how to discover them from USB captures and X-Edit patch XML; IDs are in `gdigi.h` (MessageID) and `effects.h` (product IDs). Adding a parameter usually means a macro in `gdigi.h`, an `EffectSettings[]` entry in `effects.c`, and often `xml_settings[]`/`modifiers[]` entries. HACKING's console-output recipe is stale: there is no "Received parameter change" message — use `-D` debug flags (stderr) instead.

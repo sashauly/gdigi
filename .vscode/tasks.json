@@ -1,0 +1,31 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build (make)",
+      "type": "shell",
+      "command": "make",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "clean",
+      "type": "shell",
+      "command": "make clean"
+    },
+    {
+      "label": "distclean",
+      "type": "shell",
+      "command": "make distclean"
+    },
+    {
+      "label": "compile_commands.json",
+      "type": "shell",
+      "command": "make compile_commands.json",
+      "dependsOn": "build (make)"
+    }
+  ]
+}

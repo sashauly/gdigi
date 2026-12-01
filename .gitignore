@@ -6,4 +6,8 @@ gdigi
 *.orig
 *.swp
 images/gdigi_icon.h
+build/
+build*/
+compile_commands.json
+.cache/
 core
