@@ -17,24 +17,24 @@
 #ifndef GDIGI_XML_H
 #define GDIGI_XML_H
 
-#include <glib.h>
+
 #include "effects.h"
 typedef struct {
-    guint   type;
-    gchar  *label;
+    unsigned int   type;
+    const char *label;
 } XmlLabel;
 
 typedef struct {
-    guint           id;
-    guint           position;
-    gchar          *label;
-    EffectValues   *values;
-    XmlLabel       *xml_labels;        /* 'type' id's have a label group. */
-    guint           xml_labels_amt;
+    unsigned int           id;
+    unsigned int           position;
+    const char *label;
+    const EffectValues *values;
+    const XmlLabel *xml_labels;        /* 'type' id's have a label group. */
+    unsigned int           xml_labels_amt;
 } XmlSettings;
 
-XmlSettings *get_xml_settings(guint id, guint position);
-gboolean value_is_extra(EffectValues *val, int value);
-gchar * map_xml_value(XmlSettings *xml, EffectValues *values, gint value);
+const XmlSettings *get_xml_settings(unsigned int id, unsigned int position);
+bool value_is_extra(const EffectValues *values, int value);
+const char *map_xml_value(const XmlSettings *xml, const EffectValues *values, int value);
 
-#endif /* GDIGI_XML_H */
+#endif

@@ -1,26 +1,15 @@
-/*
- * MIDI backend abstraction for gdigi.
- */
 #ifndef GDIGI_MIDI_H
 #define GDIGI_MIDI_H
-
-#include <glib.h>
-#ifndef __APPLE__
-#include <poll.h>
+#include "gdigi_types.h"
+typedef struct GdigiMidi GdigiMidi;
+typedef struct { char **ports; size_t count; } GdigiMidiDevices;
+GdigiStatus gdigi_midi_enumerate(GdigiMidiDevices *devices);
+void gdigi_midi_devices_clear(GdigiMidiDevices *devices);
+/* Unlike the retired midi_open(), these functions return GDIGI_OK on success.
+ * Each handle belongs to one host thread; OS input callbacks are synchronized
+ * inside the adapter. Reads/writes never wait for data or buffer space. */
+GdigiStatus gdigi_midi_open(const char *port, GdigiMidi **midi);
+void gdigi_midi_close(GdigiMidi *midi);
+GdigiStatus gdigi_midi_read(GdigiMidi *midi, uint8_t *bytes, size_t capacity, size_t *received);
+GdigiStatus gdigi_midi_write(GdigiMidi *midi, const uint8_t *bytes, size_t length, size_t *written);
 #endif
-
-gboolean midi_open(const char *port);
-void midi_close(void);
-int midi_send(const char *data, int length);
-int midi_read(unsigned char *buf, int len);
-int midi_get_poll_fd(void);
-GList *midi_list_devices(void); /* GList of gchar*, caller frees with midi_free_device_list */
-void midi_free_device_list(GList *devices);
-
-#ifndef __APPLE__
-int midi_poll_descriptors_count(void);
-int midi_poll_descriptors(struct pollfd *pfds, unsigned int space);
-int midi_poll_descriptors_revents(struct pollfd *pfds, unsigned int nfds, unsigned short *revents);
-#endif
-
-#endif /* GDIGI_MIDI_H */

@@ -1,99 +1,106 @@
 CC ?= gcc
+AR ?= ar
+PKG_CONFIG ?= pkg-config
 EXTRA_CFLAGS ?=
 EXTRA_LDFLAGS ?=
-PKG_CONFIG ?= pkg-config
+WITH_MIDI ?= 1
 UNAME_S := $(shell uname -s)
-
-SRC_DIR := src
-INC_DIR := include
 BUILD_DIR := build
-IMAGE_DIR := images
-
-SRCS := $(SRC_DIR)/gdigi.c \
-        $(SRC_DIR)/core/core.c $(SRC_DIR)/core/effects.c \
-        $(SRC_DIR)/core/preset.c $(SRC_DIR)/core/preset_xml.c \
-        $(SRC_DIR)/core/midi.c \
-        $(SRC_DIR)/ui/gui.c $(SRC_DIR)/ui/gtkknob.c
-OBJS := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
-DEPFILES := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/.%.m,$(SRCS))
-
-CPPFLAGS := -I$(INC_DIR) -I. $(EXTRA_CPPFLAGS)
-CFLAGS := $(shell $(PKG_CONFIG) --cflags glib-2.0 gio-2.0 gtk+-3.0 libxml-2.0) -Wall -g -ansi -std=c99 $(EXTRA_CFLAGS)
-LDFLAGS = $(EXTRA_LDFLAGS)
-
+CPPFLAGS += -Iinclude -I. $(EXTRA_CPPFLAGS)
+CFLAGS := -Wall -g -ansi -std=c99 $(EXTRA_CFLAGS)
+LDFLAGS += $(EXTRA_LDFLAGS)
 ifeq ($(STRICT),1)
 CFLAGS += -Wextra -Wpedantic -Werror
 endif
-LDADD := $(shell $(PKG_CONFIG) --libs glib-2.0 gio-2.0 gtk+-3.0 gthread-2.0 libxml-2.0) -lexpat -lm
 
+CORE_SRCS := src/core/common.c src/core/device.c src/core/effects.c src/core/preset.c src/core/protocol.c src/core/session.c
+XML_SRCS := src/formats/preset_xml.c
+MIDI_SRCS := src/midi/devices.c
+UI_SRCS := src/ui/main.c src/ui/controller.c src/ui/layout.c src/ui/gui.c src/ui/gtkknob.c
+CLI_SRCS := src/cli/main.c
 ifeq ($(UNAME_S),Darwin)
-LDADD += -framework CoreMIDI -framework CoreFoundation
+MIDI_SRCS += src/midi/coremidi.c
+MIDI_LIBS := -framework CoreMIDI -framework CoreFoundation -lpthread
 else
-LDFLAGS += -Wl,--as-needed
-LDADD += -lasound
+MIDI_SRCS += src/midi/alsa.c
+MIDI_LIBS := -lasound
 endif
+CORE_OBJS := $(CORE_SRCS:src/%.c=$(BUILD_DIR)/%.o)
+XML_OBJS := $(XML_SRCS:src/%.c=$(BUILD_DIR)/%.o)
+MIDI_OBJS := $(MIDI_SRCS:src/%.c=$(BUILD_DIR)/%.o)
+UI_OBJS := $(UI_SRCS:src/%.c=$(BUILD_DIR)/%.o)
+CLI_OBJS := $(CLI_SRCS:src/%.c=$(BUILD_DIR)/%.o)
+CLI_CONFIG := $(BUILD_DIR)/cli/midi-config
+CLI_CONFIG_VALUE := $(shell cat $(CLI_CONFIG) 2>/dev/null)
+ifneq ($(CLI_CONFIG_VALUE),$(WITH_MIDI))
+.PHONY: $(CLI_CONFIG) gdigi-cli
+endif
+ALL_OBJS := $(CORE_OBJS) $(XML_OBJS) $(MIDI_OBJS) $(UI_OBJS) $(CLI_OBJS)
+XML_CFLAGS = $(shell $(PKG_CONFIG) --cflags libxml-2.0)
+XML_LIBS = $(shell $(PKG_CONFIG) --libs libxml-2.0)
+GTK_CFLAGS = $(shell $(PKG_CONFIG) --cflags gtk+-3.0)
+GTK_LIBS = $(shell $(PKG_CONFIG) --libs gtk+-3.0)
 
-ICON_HEADER := $(IMAGE_DIR)/gdigi_icon.h
-
-.PHONY : clean distclean all
-all: gdigi compile_commands.json
-
-$(BUILD_DIR):
-	mkdir -p $(BUILD_DIR)
+.PHONY: all core cli clean distclean format install
+all: gdigi gdigi-cli compile_commands.json
+core: libgdigi.a
+cli: gdigi-cli
 
 MJ_SUPPORTED := $(shell $(CC) -x c -MJ /dev/null -c /dev/null -o /dev/null >/dev/null 2>&1 && echo 1)
 ifeq ($(MJ_SUPPORTED),1)
-MJ_FLAG = -MJ $(BUILD_DIR)/$*.o.json
-else
-MJ_FLAG =
+MJ_FLAG = -MJ $@.json
 endif
 
-$(BUILD_DIR)/%.o : $(SRC_DIR)/%.c | $(BUILD_DIR)
+$(BUILD_DIR)/formats/%.o: src/formats/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(MJ_FLAG) -c $< -o $@
-
-# gui.c includes the generated icon header
-$(BUILD_DIR)/ui/gui.o: $(ICON_HEADER)
-
-$(BUILD_DIR)/.%.m : $(SRC_DIR)/%.c | $(BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(XML_CFLAGS) $(CFLAGS) $(MJ_FLAG) -MMD -MP -c $< -o $@
+$(BUILD_DIR)/ui/%.o: src/ui/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -M -MF $@ -MG $<
+	$(CC) $(CPPFLAGS) $(GTK_CFLAGS) $(CFLAGS) $(MJ_FLAG) -MMD -MP -c $< -o $@
+$(BUILD_DIR)/cli/%.o: src/cli/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) -DGDIGI_WITH_MIDI=$(WITH_MIDI) $(CFLAGS) $(MJ_FLAG) -MMD -MP -c $< -o $@
 
-gdigi: $(OBJS) $(ICON_HEADER)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDADD)
+# Rebuild the CLI when its MIDI option changes in either direction.
+$(CLI_OBJS): $(CLI_CONFIG)
+$(CLI_CONFIG):
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(WITH_MIDI)' > $@
 
-$(ICON_HEADER): $(IMAGE_DIR)/icon.png
+$(BUILD_DIR)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MJ_FLAG) -MMD -MP -c $< -o $@
+
+libgdigi.a: $(CORE_OBJS)
+	$(AR) rcs $@ $^
+libgdigi_xml.a: $(XML_OBJS)
+	$(AR) rcs $@ $^
+libgdigi_midi.a: $(MIDI_OBJS)
+	$(AR) rcs $@ $^
+gdigi: $(UI_OBJS) libgdigi_xml.a libgdigi_midi.a libgdigi.a
+	$(CC) $(LDFLAGS) -o $@ $^ $(GTK_LIBS) $(XML_LIBS) $(MIDI_LIBS) -lm
+ifeq ($(WITH_MIDI),1)
+CLI_MIDI_DEP := libgdigi_midi.a
+CLI_MIDI_LIBS := $(MIDI_LIBS)
+endif
+gdigi-cli: $(CLI_OBJS) libgdigi_xml.a $(CLI_MIDI_DEP) libgdigi.a
+	$(CC) $(LDFLAGS) -o $@ $^ $(XML_LIBS) $(CLI_MIDI_LIBS) -lm
+
+images/gdigi_icon.h: images/icon.png
 	gdk-pixbuf-csource --raw --name=gdigi_icon $< > $@
-
-compile_commands.json: $(OBJS)
+$(BUILD_DIR)/ui/gui.o: images/gdigi_icon.h
+compile_commands.json: $(ALL_OBJS)
 	python3 scripts/gen_compile_commands.py
-
 format:
-	clang-format -i $(SRCS) $(wildcard include/*.h)
-
+	clang-format -i $(CORE_SRCS) $(XML_SRCS) $(MIDI_SRCS) $(UI_SRCS) $(CLI_SRCS) include/*.h src/core/internal.h src/midi/internal.h src/ui/controller.h src/ui/layout.h
 clean:
 	rm -rf $(BUILD_DIR)
-
-distclean : clean
-	rm -f $(BUILD_DIR)/.*.m
-	rm -f $(ICON_HEADER)
-	rm -f gdigi compile_commands.json
-
+	rm -f libgdigi.a libgdigi_xml.a libgdigi_midi.a
+distclean: clean
+	rm -f gdigi gdigi-cli compile_commands.json images/gdigi_icon.h
 install: gdigi
 	install gdigi $(DESTDIR)/usr/bin
 	install -m 0644 data/gdigi.desktop $(DESTDIR)/usr/share/applications/
-	install -m 0644 $(IMAGE_DIR)/gdigi.png $(DESTDIR)/usr/share/icons/
+	install -m 0644 images/gdigi.png $(DESTDIR)/usr/share/icons/
 	install -m 0644 docs/man/gdigi.1 $(DESTDIR)/usr/share/man/man1/
-
-NODEP_TARGETS := clean distclean
-depinc := 1
-ifneq (,$(filter $(NODEP_TARGETS),$(MAKECMDGOALS)))
-depinc := 0
-endif
-ifneq (,$(filter-out $(NODEP_TARGETS),$(MAKECMDGOALS)))
-depinc := 1
-endif
-
-ifeq ($(depinc),1)
--include $(DEPFILES)
-endif
+-include $(ALL_OBJS:.o=.d)

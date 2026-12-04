@@ -11,3 +11,6 @@ build*/
 compile_commands.json
 .cache/
 /core
+
+libgdigi*.a
+gdigi-cli

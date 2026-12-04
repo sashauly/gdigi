@@ -22,8 +22,16 @@
 #include "effects.h"
 #include "preset.h"
 #include "gtkknob.h"
+#ifdef __APPLE__
+#include <objc/objc.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
+#endif
 #include "images/gdigi_icon.h"
 #include "gdigi_xml.h"
+#include "gdigi_preset_xml.h"
+#include "controller.h"
+#include "layout.h"
 
 /*
  * Deprecation notes for this file:
@@ -42,70 +50,6 @@
  * TODO(deprecation) before removing the suppressions.
  */
 
-static gchar* MessageID_names[] = {
-    [REQUEST_WHO_AM_I] = "REQUEST_WHO_AM_I",
-    [RECEIVE_WHO_AM_I] = "RECEIVE_WHO_AM_I",
-
-    [REQUEST_DEVICE_CONFIGURATION] = "REQUEST_DEVICE_CONFIGURATION",
-    [RECEIVE_DEVICE_CONFIGURATION] = "RECEIVE_DEVICE_CONFIGURATION",
-
-    [REQUEST_GLOBAL_PARAMETERS] = "REQUEST_GLOBAL_PARAMETERS",
-    [RECEIVE_GLOBAL_PARAMETERS] = "RECEIVE_GLOBAL_PARAMETERS",
-
-    [REQUEST_BULK_DUMP] = "REQUEST_BULK_DUMP",
-    [RECEIVE_BULK_DUMP_START] = "RECEIVE_BULK_DUMP_START",
-    [RECEIVE_BULK_DUMP_END] = "RECEIVE_BULK_DUMP_END",
-
-    [REQUEST_PRESET_NAMES] = "REQUEST_PRESET_NAMES",
-    [RECEIVE_PRESET_NAMES] = "RECEIVE_PRESET_NAMES",
-
-    [REQUEST_PRESET_NAME] = "REQUEST_PRESET_NAME",
-    [RECEIVE_PRESET_NAME] = "RECEIVE_PRESET_NAME",
-
-    [REQUEST_PRESET] = "REQUEST_PRESET",
-    [RECEIVE_PRESET_START] = "RECEIVE_PRESET_START",
-    [RECEIVE_PRESET_END] = "RECEIVE_PRESET_END",
-    [RECEIVE_PRESET_PARAMETERS] = "RECEIVE_PRESET_PARAMETERS",
-
-    [LOAD_EDIT_BUFFER_PRESET] = "LOAD_EDIT_BUFFER_PRESET",
-
-    [MOVE_PRESET] = "MOVE_PRESET",
-
-    [REQUEST_MODIFIER_LINKABLE_LIST] = "REQUEST_MODIFIER_LINKABLE_LIST",
-    [RECEIVE_MODIFIER_LINKABLE_LIST] = "RECEIVE_MODIFIER_LINKABLE_LIST",
-
-    [REQUEST_PARAMETER_VALUE] = "REQUEST_PARAMETER_VALUE",
-    [RECEIVE_PARAMETER_VALUE] = "RECEIVE_PARAMETER_VALUE",
-
-    /* version 1 and later */
-    [REQUEST_OBJECT_NAMES] = "REQUEST_OBJECT_NAMES",
-    [RECEIVE_OBJECT_NAMES] = "RECEIVE_OBJECT_NAMES",
-    [REQUEST_OBJECT_NAME] = "REQUEST_OBJECT_NAME",
-    [RECEIVE_OBJECT_NAME] = "RECEIVE_OBJECT_NAME",
-    [REQUEST_OBJECT] = "REQUEST_OBJECT",
-    [RECEIVE_OBJECT] = "RECEIVE_OBJECT",
-    [MOVE_OBJECT] = "MOVE_OBJECT",
-    [DELETE_OBJECT] = "DELETE_OBJECT",
-    [REQUEST_TABLE] = "REQUEST_TABLE",
-    [RECEIVE_TABLE] = "RECEIVE_TABLE",
-
-    [RECEIVE_DEVICE_NOTIFICATION] = "RECEIVE_DEVICE_NOTIFICATION",
-
-    [ACK] = "ACK",
-    [NACK] = "NACK",
-};
-
-const gchar*
-get_message_name(MessageID msgid)
-{
-    if (MessageID_names[msgid]) {
-        return MessageID_names[msgid];
-    }
-
-    return "Unknown";
-
-}
-
 typedef struct {
     GObject *widget;
 
@@ -119,6 +63,15 @@ static GtkKnobAnim *knob_anim = NULL; /* animation used by knobs */
 #endif /* DOXYGEN_SHOULD_SKIP_THIS */
 static GTree *widget_tree = NULL;     /**< this tree contains lists containing WidgetTreeElem data elements */
 static gboolean allow_send = FALSE;   /**< if FALSE GUI parameter changes won't be sent to device */
+static GdigiController *app_controller;
+static GtkWidget *main_window, *editor_parent, *effect_notebook, *preset_tree;
+static GtkTreeStore *preset_store;
+static const Device *view_device;
+static GPtrArray *editor_data;
+static void gui_rebuild_editor(void);
+static void gui_render_state(void);
+static void gui_view_event(GdigiController *, const GdigiEvent *, void *);
+
 
 /**
  *  \param parent transient parent, or NULL for none
@@ -126,7 +79,7 @@ static gboolean allow_send = FALSE;   /**< if FALSE GUI parameter changes won't 
  *
  *  Shows error message dialog.
  **/
-void show_error_message(GtkWidget *parent, gchar *message)
+void show_error_message(GtkWidget *parent, const char *message)
 {
     g_return_if_fail(message != NULL);
 
@@ -148,7 +101,7 @@ void show_error_message(GtkWidget *parent, gchar *message)
  *
  *  \return TRUE is value fits inside range, otherwise FALSE.
  **/
-static gboolean check_value_range(gint value, EffectValues *values)
+static gboolean check_value_range(gint value, const EffectValues *values)
 {
     if (((gint) values->min <= value) && (value <= (gint) values->max))
         return TRUE;
@@ -165,7 +118,7 @@ static gboolean check_value_range(gint value, EffectValues *values)
  *
  *  \return TRUE if new_val was set, otherwise FALSE.
  **/
-static gboolean custom_value_input_cb(GtkSpinButton *spin, gdouble *new_val, EffectValues *values)
+static gboolean custom_value_input_cb(GtkSpinButton *spin, gdouble *new_val, const EffectValues *values)
 {
     gchar *text = g_strdup(gtk_entry_get_text(GTK_ENTRY(spin)));
     gchar *err = NULL;
@@ -253,7 +206,7 @@ static gboolean custom_value_input_cb(GtkSpinButton *spin, gdouble *new_val, Eff
  *
  *  \return TRUE if text was set, otherwise FALSE.
  **/
-static gboolean custom_value_output_cb(GtkSpinButton *spin, EffectValues *values)
+static gboolean custom_value_output_cb(GtkSpinButton *spin, const EffectValues *values)
 {
     GtkAdjustment *adj;
     gchar *text;
@@ -309,14 +262,14 @@ static gboolean custom_value_output_cb(GtkSpinButton *spin, EffectValues *values
  *
  *  Sets effect value.
  **/
-void value_changed_option_cb(GtkAdjustment *adj, EffectSettings *setting)
+void value_changed_option_cb(GtkAdjustment *adj, const EffectSettings *setting)
 {
     g_return_if_fail(setting != NULL);
 
     if (allow_send) {
         gdouble val;
         g_object_get(G_OBJECT(adj), "value", &val, NULL);
-        set_option(setting->id, setting->position, (gint)val);
+        controller_set_parameter(app_controller, setting->id, setting->position, (gint)val);
     }
 }
 
@@ -326,13 +279,13 @@ void value_changed_option_cb(GtkAdjustment *adj, EffectSettings *setting)
  *
  *  Turns effect on/off basing on state of button.
  **/
-void toggled_cb(GtkToggleButton *button, Effect *effect)
+void toggled_cb(GtkToggleButton *button, const Effect *effect)
 {
     g_return_if_fail(effect != NULL);
 
     if (allow_send) {
         guint val = gtk_toggle_button_get_active(button);
-        set_option(effect->id, effect->position, val);
+        controller_set_parameter(app_controller, effect->id, effect->position, val);
     }
 }
 
@@ -380,7 +333,7 @@ static WidgetTreeElem *widget_tree_add(GObject *widget, gint id, gint position, 
  *
  *  Sets widget tree element value to param value.
  **/
-static void apply_widget_setting(WidgetTreeElem *el, SettingParam *param)
+static void apply_widget_setting(WidgetTreeElem *el, const SettingParam *param)
 {
     if (el->value == -1) {
         if (GTK_IS_TOGGLE_BUTTON(el->widget))
@@ -399,16 +352,17 @@ static void apply_widget_setting(WidgetTreeElem *el, SettingParam *param)
  *
  *  Applies SettingParam to GUI
  **/
-void apply_setting_param_to_gui(SettingParam *param)
+void apply_setting_param_to_gui(const SettingParam *param)
 {
     gpointer key;
     g_return_if_fail(param != NULL);
 
+    gboolean previous = allow_send;
     allow_send = FALSE;
     key = GINT_TO_POINTER((param->position << 16) | param->id);
     GList *list = g_tree_lookup(widget_tree, key);
-    g_list_foreach(list, (GFunc)apply_widget_setting, param);
-    allow_send = TRUE;
+    g_list_foreach(list, (GFunc)apply_widget_setting, (gpointer)param);
+    allow_send = previous;
 }
 
 /**
@@ -416,101 +370,24 @@ void apply_setting_param_to_gui(SettingParam *param)
  *
  *  Synces GUI with preset.
  **/
-static void apply_preset_to_gui(Preset *preset)
+static void apply_preset_to_gui(const Preset *preset)
 {
-    g_return_if_fail(preset != NULL);
-    g_return_if_fail(widget_tree != NULL);
-
+    size_t i;
+    gboolean previous = allow_send;
     allow_send = FALSE;
-
-    GList *iter = preset->params;
-    while (iter) {
-        gpointer key;
-
-        SettingParam *param = iter->data;
-        iter = iter->next;
-
-        if (param != NULL) {
-            key = GINT_TO_POINTER((param->position << 16) | param->id);
-            GList *list = g_tree_lookup(widget_tree, key);
-            g_list_foreach(list, (GFunc)apply_widget_setting, param);
-        }
-    }
-
-    allow_send = TRUE;
+    for (i = 0; i < gdigi_preset_parameter_count(preset); ++i)
+        apply_setting_param_to_gui(gdigi_preset_parameter(preset, i));
+    allow_send = previous;
 }
 
-/**
- *  Synces GUI with device current edit buffer.
- **/
-static void apply_current_preset()
+static void gui_render_state(void)
 {
-    GList *list = get_current_preset();
-    Preset *preset;
-    if (list == NULL)
-        return;
-    preset = create_preset_from_data(list);
-    message_list_free(list);
-    apply_preset_to_gui(preset);
-    preset_free(preset);
+    const GdigiSession *session = controller_session(app_controller);
+    if (!widget_tree) return;
+    apply_preset_to_gui(gdigi_session_current(session));
+    apply_preset_to_gui(gdigi_session_globals(session));
 }
 
-gboolean apply_current_preset_to_gui(gpointer data)
-{
-    apply_current_preset();
-    return FALSE;
-}
-
-/**
- * Free the data associated with the dynamically allocated settings
- * for the EXP_POSITION.
- */
-void modifier_settings_exp_free(EffectSettings *settings)
-{
-    guint i;
-    guint id = settings->id;
-    guint pos = settings->position;
-    gpointer key;
-    GList *link, *next, *orig_list;
-    WidgetTreeElem *el;
-    GObject *widget;
-
-    for (i = 0; i < 2; i++) {
-
-        id = settings[i].id;
-        pos = settings[i].position;
-        key = GINT_TO_POINTER(pos <<16| id);
-        orig_list = g_tree_lookup(widget_tree, key);
-        if (!orig_list) {
-            continue;
-        }
-
-        link = g_list_first(orig_list);
-        while (link != NULL) {
-            next = link->next;
-
-            el = link->data;
-            if (el) {
-
-                widget = el->widget;
-                if (g_object_get_data(G_OBJECT(widget), "exp")) {
-                    g_slice_free(WidgetTreeElem, el);
-                    link->data = NULL;
-                }
-            }
-            link = next;
-        }
-        
-        /* Remove all the list elements from which we freed data. */
-        orig_list = g_list_remove_all(orig_list, NULL);
-
-        /* The list should be empty at this point. */
-        g_assert(!orig_list);
-
-        /* Removed them all, so remove the key from the tree.*/
-        g_tree_steal(widget_tree, key);
-    }
-}
 /**
  *  \param settings effect parameters
  *  \param amt amount of effect parameters
@@ -520,7 +397,7 @@ void modifier_settings_exp_free(EffectSettings *settings)
  *
  *  \return GtkGrid containing necessary widgets to set effect parameters.
  **/
-GtkWidget *create_grid(EffectSettings *settings, gint amt, GHashTable *widget_table)
+GtkWidget *create_grid(const EffectSettings *settings, gint amt, GHashTable *widget_table)
 {
     GtkWidget *grid, *label, *widget, *knob;
     GtkAdjustment *adj;
@@ -554,8 +431,8 @@ GtkWidget *create_grid(EffectSettings *settings, gint amt, GHashTable *widget_ta
         gtk_spin_button_set_update_policy(GTK_SPIN_BUTTON(widget), GTK_UPDATE_IF_VALID);
 
         if (custom == TRUE) {
-            g_signal_connect(G_OBJECT(widget), "input", G_CALLBACK(custom_value_input_cb), settings[x].values);
-            g_signal_connect(G_OBJECT(widget), "output", G_CALLBACK(custom_value_output_cb), settings[x].values);
+            g_signal_connect(G_OBJECT(widget), "input", G_CALLBACK(custom_value_input_cb), (gpointer)settings[x].values);
+            g_signal_connect(G_OBJECT(widget), "output", G_CALLBACK(custom_value_output_cb), (gpointer)settings[x].values);
         }
 
         widget_tree_add(G_OBJECT(adj), settings[x].id,
@@ -570,10 +447,10 @@ GtkWidget *create_grid(EffectSettings *settings, gint amt, GHashTable *widget_ta
         gtk_grid_attach(GTK_GRID(grid), knob, 1, x, 1, 1);
         gtk_grid_attach(GTK_GRID(grid), widget, 2, x, 1, 1);
 
-        g_signal_connect(G_OBJECT(adj), "value-changed", G_CALLBACK(value_changed_option_cb), &settings[x]);
+        g_signal_connect(G_OBJECT(adj), "value-changed", G_CALLBACK(value_changed_option_cb), (gpointer)&settings[x]);
 
         if (widget_table != NULL) {
-            g_hash_table_insert(widget_table, settings, grid);
+            g_hash_table_insert(widget_table, (gpointer)settings, grid);
         }
     }
 
@@ -587,7 +464,7 @@ GtkWidget *create_grid(EffectSettings *settings, gint amt, GHashTable *widget_ta
  *
  *  \return GtkToggleButton
  **/
-GtkWidget *create_on_off_button(Effect *effect)
+GtkWidget *create_on_off_button(const Effect *effect)
 {
     GtkWidget *button;
     if (effect->label == NULL)
@@ -595,7 +472,7 @@ GtkWidget *create_on_off_button(Effect *effect)
     else
         button = gtk_check_button_new_with_label(effect->label);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), FALSE);
-    g_signal_connect(G_OBJECT(button), "toggled", G_CALLBACK(toggled_cb), effect);
+    g_signal_connect(G_OBJECT(button), "toggled", G_CALLBACK(toggled_cb), (gpointer)effect);
     widget_tree_add(G_OBJECT(button), effect->id, effect->position, -1, -1);
     return button;
 }
@@ -655,7 +532,7 @@ void combo_box_changed_cb(GtkComboBox *widget, gpointer data)
         if (settings != NULL)
         {
             if (allow_send)
-                set_option(settings->id, settings->position, settings->type);
+                controller_set_parameter(app_controller, settings->id, settings->position, settings->type);
 
             if (child == settings->child) {
                 return;
@@ -686,7 +563,7 @@ void combo_box_changed_cb(GtkComboBox *widget, gpointer data)
  *
  *  \return widget that allow user to set effect type.
  **/
-GtkWidget *create_widget_container(EffectGroup *group, gint amt, gint id, gint position)
+GtkWidget *create_widget_container(const EffectGroup *group, gint amt, gint id, gint position)
 {
     GtkWidget *vbox;
     GtkWidget *widget;
@@ -697,6 +574,42 @@ GtkWidget *create_widget_container(EffectGroup *group, gint amt, gint id, gint p
     gint x;
     gint cmbox_no = -1;
 
+    const GdigiSession *session = controller_session(app_controller);
+    size_t assignments = gdigi_session_assignment_count(session);
+    if (assignments && ((position == EXP_POSITION && id == EXP_TYPE) ||
+        ((position == LFO1_POSITION || position == LFO2_POSITION) && id == LFO_TYPE))) {
+        size_t fixed = 0, i;
+        EffectGroup *dynamic;
+        EffectSettings *parameters;
+        for (x = 0; x < amt; ++x) if (!group[x].label) ++fixed;
+        dynamic = g_new0(EffectGroup, fixed + assignments);
+        parameters = g_new0(EffectSettings, assignments * 2);
+        g_ptr_array_add(editor_data, dynamic);
+        g_ptr_array_add(editor_data, parameters);
+        fixed = 0;
+        for (x = 0; x < amt; ++x) if (!group[x].label) dynamic[fixed++] = group[x];
+        for (i = 0; i < assignments; ++i) {
+            const GdigiParameterKey *key = gdigi_session_assignment(session, i);
+            const EffectValues *values = NULL;
+            const char *label = gdigi_modifier_label(key->id, key->position, &values);
+            if (!label) {
+                char *unknown = g_strdup_printf("Parameter %u:%u", key->position, key->id);
+                g_ptr_array_add(editor_data, unknown);
+                label = unknown;
+            }
+            dynamic[fixed+i].type = ((unsigned int)key->position << 16) | key->id;
+            dynamic[fixed+i].label = label;
+            if (position == EXP_POSITION && values) {
+                parameters[i*2] = (EffectSettings){"Min", EXP_MIN, EXP_POSITION, values};
+                parameters[i*2+1] = (EffectSettings){"Max", EXP_MAX, EXP_POSITION, values};
+                dynamic[fixed+i].settings = &parameters[i*2];
+                dynamic[fixed+i].settings_amt = 2;
+            }
+        }
+        group = dynamic;
+        amt = (gint)(fixed + assignments);
+    }
+
     vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
     widget_table = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -706,7 +619,7 @@ GtkWidget *create_widget_container(EffectGroup *group, gint amt, gint id, gint p
             if (combo_box == NULL) {
                 combo_box = gtk_combo_box_text_new();
                 gtk_box_pack_end(GTK_BOX(vbox), combo_box, FALSE, TRUE, 0);
-                g_signal_connect(G_OBJECT(combo_box), "changed", G_CALLBACK(combo_box_changed_cb), group);
+                g_signal_connect(G_OBJECT(combo_box), "changed", G_CALLBACK(combo_box_changed_cb), NULL);
                 g_object_set_data(G_OBJECT(combo_box), "vbox", vbox);
             }
 
@@ -732,7 +645,7 @@ GtkWidget *create_widget_container(EffectGroup *group, gint amt, gint id, gint p
             settings->position = position;
             settings->child = widget;
 
-            widget_tree_add(G_OBJECT(combo_box), id, position, group[x].type, x);
+            widget_tree_add(G_OBJECT(combo_box), id, position, group[x].type, cmbox_no);
 
             name = g_strdup_printf("SettingsGroup%d", cmbox_no);
             g_object_set_data_full(G_OBJECT(combo_box),
@@ -755,157 +668,6 @@ GtkWidget *create_widget_container(EffectGroup *group, gint amt, gint id, gint p
 }
 
 /**
- * Populate the vbox for an effect dependent on the modifier list.
- *
- * \param vbox          The vbox for the effect.
- * \param combo_box     The combo box to repopulate.
- * \param id            The id of the effect.
- * \param position      The position of the effect.
- */
-static void update_modifier_vbox(GtkWidget *vbox, GObject *combo_box, gint id, gint position)
-{
-    gint x;
-    EffectSettingsGroup *settings = NULL;
-    EffectGroup *group = get_modifier_group();
-    guint amt = get_modifier_amt();
-    GtkWidget *child = NULL;
-    GHashTable *widget_table;
-
-    widget_table = g_hash_table_new(g_direct_hash, g_direct_equal);
-
-    for (x = 0; x<amt; x++) {
-        gchar *name;
-        g_assert(group[x].label);
-
-        settings = g_slice_new(EffectSettingsGroup);
-        settings->id = id;
-        settings->type = group[x].type;
-        settings->position = position;
-
-        if (position == EXP_POSITION) {
-            child = g_object_steal_data(G_OBJECT(combo_box), "active_child");
-            child = create_grid(group[x].settings, group[x].settings_amt,
-                                widget_table);
-            g_object_ref_sink(child);
-            settings->child = child;
-        } else {
-            /* LFO has one settings group.*/
-            settings->child = NULL;
-        }
-
-        name = g_strdup_printf("SettingsGroup%d", x);
-        g_object_set_data(G_OBJECT(combo_box), name, settings);
-        g_free(name);
-
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo_box), group[x].label);
-        widget_tree_add(combo_box, id, position, group[x].type, x);
-    }
-
-    g_hash_table_destroy(widget_table);
-
-    return;
-}
-
-static void clean_modifier_combo_box(GObject *combo_box, GList *list)
-{
-    EffectSettingsGroup *settings = NULL;
-    WidgetTreeElem *el;
-    gchar *name;
-    GList *link, *next, *stale_link;
-
-    link = g_list_first(list);
-
-    while (link != NULL) {
-        next = link->next;
-        el = link->data;
-        stale_link = NULL;
-
-        /* We need to clean the data associated with a combo box.
-         * This may include the per-entry settings widgets.
-         */
-        if (el->value != -1) {
-            /* This is a combo box entry. Remove the associated data. */
-            stale_link = link;
-            link = g_list_remove_link(list, link);
-            
-            name = g_strdup_printf("SettingsGroup%d", el->x);
-            settings = g_object_steal_data(G_OBJECT(combo_box), name);
-            if (settings && settings->child) {
-                gtk_widget_destroy(settings->child);
-            }
-
-            g_slice_free(EffectSettingsGroup, settings);
-            g_free(name);
-            g_slice_free(WidgetTreeElem, el);
-        }
-
-        if (stale_link) {
-            g_list_free_1(stale_link);
-        }
-
-        link = next;
-    }
-    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(combo_box));
-}
-
-/**
- * Given a linkable effect, update the combo box for the linkable parameters.
- *
- * @param[in] pos Position
- * @param[in] id Id
- */
-void
-create_modifier_group (guint pos, guint id)
-{
-    
-    GtkWidget *vbox;
-    gpointer key;
-    WidgetTreeElem *el;
-    GList *list;
-    GObject *modifier_combo_box;
-
-    debug_msg(DEBUG_GROUP, "Building modifier group for position %d id %d \"%s\"",
-                           pos, id, get_xml_settings(id, pos)->label);
-
-    key = GINT_TO_POINTER((pos << 16) | id);
-    list = g_tree_lookup(widget_tree, key);
-
-    /* 
-     * The list will be destroyed and recreated, but we don't want to 
-     * handle the teardown ourselves. So steal it from the tree.
-     */
-    g_tree_steal(widget_tree, key);
-    if (!list) {
-        return;
-    }
-
-    el = g_list_nth_data(list, 0);
-    if (!el) {
-        g_warning("No effect settings group for position %d id %d!\n",
-                   pos, id);
-        return;
-    }
-
-    modifier_combo_box = el->widget;
-    g_assert(modifier_combo_box != NULL);
-
-    vbox = g_object_get_data(modifier_combo_box, "vbox");
-    g_assert(vbox != NULL);
-
-    clean_modifier_combo_box(modifier_combo_box, list);
-
-    update_modifier_vbox(vbox, modifier_combo_box, id, pos);
-
-    get_option(id, pos);
-
-    if (pos == EXP_POSITION) {
-        get_option(EXP_MIN, EXP_POSITION);
-        get_option(EXP_MAX, EXP_POSITION);
-    }
-}
-
-
-/**
  *  \param widgets Effect descriptions
  *  \param amt amount of effect descriptions
  *  \param label frame label (can be NULL)
@@ -914,7 +676,7 @@ create_modifier_group (guint pos, guint id)
  *
  *  \return widget that allow user to set effect options.
  **/
-GtkWidget *create_vbox(Effect *widgets, gint amt, gchar *label)
+GtkWidget *create_vbox(const Effect *widgets, gint amt, const char *label)
 {
     GtkWidget *vbox;
     GtkWidget *widget;
@@ -993,8 +755,7 @@ void row_activate_cb(GtkTreeView *treeview, GtkTreePath *path, GtkTreeViewColumn
     gtk_tree_model_get(model, &iter, PRESET_NUMBER_COLUMN, &id, PRESET_BANK_COLUMN, &bank, -1);
 
     if ((bank != -1) && (id != -1)) {
-        switch_preset(bank, id);
-        apply_current_preset();
+        controller_select_preset(app_controller, bank, id);
     }
 }
 
@@ -1005,37 +766,21 @@ void row_activate_cb(GtkTreeView *treeview, GtkTreePath *path, GtkTreeViewColumn
  *
  *  Appends to model preset names found in device preset bank.
  **/
-static void fill_store_with_presets(GtkTreeStore *model, guint bank, gchar *name)
+static void fill_store_with_presets(GtkTreeStore *model, guint bank, const char *name)
 {
-    GtkTreeIter iter;
-    GtkTreeIter child_iter;
-    int x;
-
-    GStrv presets = query_preset_names(bank);
-
+    GtkTreeIter iter, child_iter;
+    const GdigiSession *session = controller_session(app_controller);
+    size_t i;
     gtk_tree_store_append(model, &iter, NULL);
-    gtk_tree_store_set(model, &iter,
-                       PRESET_NAME_COLUMN, name,
-                       PRESET_NUMBER_COLUMN, -1,
-                       PRESET_BANK_COLUMN, -1,
-                       -1);
-
-    if (presets == NULL)
-        return;
-
-    for (x=0; x<g_strv_length(presets); x++) {
-        gchar *tmp = g_strdup_printf("%d - %s", x+1, presets[x]);
-
+    gtk_tree_store_set(model, &iter, PRESET_NAME_COLUMN, name,
+                       PRESET_NUMBER_COLUMN, -1, PRESET_BANK_COLUMN, -1, -1);
+    for (i = 0; i < gdigi_session_name_count(session, bank); ++i) {
+        gchar *title = g_strdup_printf("%zu - %s", i+1, gdigi_session_name(session, bank, i));
         gtk_tree_store_append(model, &child_iter, &iter);
-        gtk_tree_store_set(model, &child_iter,
-                           PRESET_NAME_COLUMN, tmp,
-                           PRESET_NUMBER_COLUMN, x,
-                           PRESET_BANK_COLUMN, bank,
-                           -1);
-
-        g_free(tmp);
+        gtk_tree_store_set(model, &child_iter, PRESET_NAME_COLUMN, title,
+                           PRESET_NUMBER_COLUMN, (int)i, PRESET_BANK_COLUMN, bank, -1);
+        g_free(title);
     }
-    g_strfreev(presets);
 }
 
 /**
@@ -1045,7 +790,7 @@ static void fill_store_with_presets(GtkTreeStore *model, guint bank, gchar *name
  **/
 static void fill_store(GtkTreeStore *model)
 {
-    Device *device = g_object_get_data(G_OBJECT(model), "device");
+    const Device *device = g_object_get_data(G_OBJECT(model), "device");
 
     g_return_if_fail(device != NULL);
 
@@ -1063,14 +808,15 @@ static void fill_store(GtkTreeStore *model)
  *
  *  \return treeview containing all preset names found on device.
  **/
-GtkWidget *create_preset_tree(Device *device)
+GtkWidget *create_preset_tree(const Device *device)
 {
     GtkWidget *treeview;
     GtkTreeStore *store;
     GtkCellRenderer *renderer;
 
     store = gtk_tree_store_new(NUM_COLUMNS, G_TYPE_STRING, G_TYPE_INT, G_TYPE_INT);
-    g_object_set_data(G_OBJECT(store), "device", device);
+    g_object_set_data(G_OBJECT(store), "device", (gpointer)device);
+    preset_store = store;
     fill_store(store);
 
     treeview = gtk_tree_view_new_with_model(GTK_TREE_MODEL(store));
@@ -1095,12 +841,16 @@ GtkWidget *create_preset_tree(Device *device)
  *
  *  Shows window allowing user to store current edit buffer.
  **/
-static void show_store_preset_window(GtkWidget *window, gchar *default_name)
+static void show_store_preset_window(GtkWidget *window, const char *default_name)
 {
     GtkWidget *dialog, *cmbox, *entry, *grid, *label, *vbox;
-    GStrv names;
-    int x;
+    const GdigiSession *session = controller_session(app_controller);
+    size_t x;
 
+    if (!gdigi_session_connected(session) || !gdigi_session_name_count(session, PRESETS_USER)) {
+        show_error_message(window, "Connect a pedal and wait for its preset list before storing.");
+        return;
+    }
     dialog = gtk_dialog_new_with_buttons("Store preset",
                                          GTK_WINDOW(window),
                                          GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -1114,13 +864,12 @@ static void show_store_preset_window(GtkWidget *window, gchar *default_name)
     gtk_container_add(GTK_CONTAINER(vbox), grid);
 
     cmbox = gtk_combo_box_text_new();
-    names = query_preset_names(PRESETS_USER);
-    for (x=0; x<g_strv_length(names); x++) {
-        gchar *title = g_strdup_printf("%d - %s", x+1, names[x]);
+    for (x = 0; x < gdigi_session_name_count(session, PRESETS_USER); ++x) {
+        gchar *title = g_strdup_printf("%zu - %s", x+1, gdigi_session_name(session, PRESETS_USER, x));
         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(cmbox), NULL, title);
         g_free(title);
     }
-    g_strfreev(names);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(cmbox), 0);
     gtk_grid_attach(GTK_GRID(grid), cmbox, 1, 0, 1, 1);
 
     entry = gtk_entry_new();
@@ -1138,7 +887,7 @@ static void show_store_preset_window(GtkWidget *window, gchar *default_name)
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
         gint number = gtk_combo_box_get_active(GTK_COMBO_BOX(cmbox));
         if (number != -1) {
-            store_preset_name(number, gtk_entry_get_text(GTK_ENTRY(entry)));
+            controller_store_preset(app_controller, number, gtk_entry_get_text(GTK_ENTRY(entry)));
         }
     }
 
@@ -1202,33 +951,7 @@ static void action_show_about_dialog_cb(GtkAction *action)
                           NULL);
 }
 
-#ifndef DOXYGEN_SHOULD_SKIP_THIS
 
-typedef struct {
-    gchar *name;
-    gchar *suffix;
-} SupportedFileTypes;
-
-SupportedFileTypes file_types[] = {
-    [ RP150]    = {"RP150Preset", "*.rp150p"},
-    [ RP155 ]   = {"RP155Preset", "*.rp155p"},
-    [ RP250 ]   = {"RP250Preset", "*.rp250p"},
-    [ RP255 ]   = {"RP255Preset", "*.rp255p"},
-    [ RP355 ]   = {"RP355Preset", "*.rp355p"},
-    [ RP500 ]   = {"RP500Preset", "*.rp500p"},
-    [ RP1000 ]  = {"RP1000Preset", "*.rp1000p"},
-    [ GNX4 ]    = {"GNX4 Preset", "*.g4p"},
-    [ GNX3000 ] = {"GNX3kPreset", "*.g3kp"},
-};
-
-static guint n_file_types = G_N_ELEMENTS(file_types);
-
-gchar *
-get_preset_filename (int prod_id)
-{
-    return file_types[prod_id].name;
-}
-#endif /* DOXYGEN_SHOULD_SKIP_THIS */
 
 /**
  *  \param action the object which emitted the signal
@@ -1238,135 +961,48 @@ get_preset_filename (int prod_id)
  **/
 static void action_open_preset_cb(GtkAction *action)
 {
-    static GtkWidget *dialog = NULL;
-
-    if (dialog != NULL)
-        return;
-
     GtkWidget *window = g_object_get_data(G_OBJECT(action), "window");
-
-    dialog = gtk_file_chooser_dialog_new("Open Preset", GTK_WINDOW(window),
-                                         GTK_FILE_CHOOSER_ACTION_OPEN,
-                                         "_Cancel", GTK_RESPONSE_CANCEL,
-                                         "_Open", GTK_RESPONSE_ACCEPT,
-                                         NULL);
-
-    GtkFileFilter *filter;
-    filter = gtk_file_filter_new();
-    gtk_file_filter_set_name(filter, "All Supported Types");
-    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
-
-    int x;
-    for (x=0; x<n_file_types; x++) {
-        GtkFileFilter *current_filter = gtk_file_filter_new();
-        if (file_types[x].name == NULL) {
-            g_warning("Skipping NULL array entry");
-            continue;
-        }
-
-        gtk_file_filter_set_name(current_filter, file_types[x].name);
-        gtk_file_filter_add_pattern(current_filter, file_types[x].suffix);
-        gtk_file_filter_add_pattern(filter, file_types[x].suffix);
-
-        gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), current_filter);
-        if (x == product_id) {
-            gtk_file_chooser_set_filter(GTK_FILE_CHOOSER(dialog), current_filter);
-        }
-
+    GtkWidget *dialog = gtk_file_chooser_dialog_new("Open Preset", GTK_WINDOW(window),
+        GTK_FILE_CHOOSER_ACTION_OPEN, "_Cancel", GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_ACCEPT, NULL);
+    size_t i;
+    GtkFileFilter *all = gtk_file_filter_new();
+    gtk_file_filter_set_name(all, "All Supported Types");
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), all);
+    for (i = 0; i < gdigi_n_supported_devices(); ++i) {
+        const Device *device = gdigi_supported_device(i);
+        const GdigiPresetFormat *format = gdigi_preset_format(device->product_id);
+        GtkFileFilter *filter = gtk_file_filter_new();
+        gtk_file_filter_set_name(filter, device->name);
+        gtk_file_filter_add_pattern(filter, format->pattern);
+        gtk_file_filter_add_pattern(all, format->pattern);
+        gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
     }
-
-    gboolean loaded = FALSE;
-    while (!loaded && gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-        GError *error = NULL;
-        gchar *filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-        Preset *preset = create_preset_from_xml_file(filename, &error);
-        if (error) {
-            show_error_message(window, error->message);
-            g_error_free(error);
-            error = NULL;
-        } else if (preset != NULL) {
-            apply_preset_to_gui(preset);
-
-            gtk_widget_hide(dialog);
-
-            GString *start = g_string_new(NULL);
-            g_string_append_printf(start,
-                                   "%c%c%s%c%c%c",
-                                   PRESETS_EDIT_BUFFER, 0,
-                                   preset->name, 0 /* NULL terminated string */,
-                                   0 /* modified */,
-                                   /* messages to follow */
-                                   preset->genetxs ? 10 : 2);
-
-            send_message(RECEIVE_PRESET_START, start->str, start->len);
-            send_preset_parameters(preset->params);
-            if (preset->genetxs != NULL) {
-                gint i;
-
-                /* GNX4 sends messages in following order:
-                 *   Section Bank  Index
-                 *      0x00 0x04 0x0000
-                 *      0x00 0x04 0x0001
-                 *      0x01 0x04 0x0000
-                 *      0x01 0x04 0x0001
-                 *      0x00 0x04 0x0002
-                 *      0x00 0x04 0x0003
-                 *      0x01 0x04 0x0002
-                 *      0x01 0x04 0x0003
-                 */
-
-                /* GNX3000 sends messages in following order:
-                 *   Section Bank  Index
-                 *      0x07 0x04 0x0000
-                 *      0x07 0x04 0x0001
-                 *      0x08 0x04 0x0000
-                 *      0x08 0x04 0x0001
-                 *      0x07 0x04 0x0002
-                 *      0x07 0x04 0x0003
-                 *      0x08 0x04 0x0002
-                 *      0x08 0x04 0x0003
-                 */
-                for (i = 0; i < 2; i++) {
-                    GList *iter = preset->genetxs;
-
-                    while (iter) {
-                        SectionID section;
-                        guint bank, index;
-
-                        SettingGenetx *genetx = (SettingGenetx *) iter->data;
-                        iter = iter->next;
-
-                        section = get_genetx_section_id(genetx->version,
-                                                        genetx->type);
-                        bank = 0x04;
-                        index = genetx->channel;
-
-                        if (i != 0) {
-                            if (genetx->channel == GENETX_CHANNEL1) {
-                                index = GENETX_CHANNEL1_CUSTOM;
-                            } else if (genetx->channel == GENETX_CHANNEL2) {
-                                index = GENETX_CHANNEL2_CUSTOM;
-                            }
-                        }
-
-                        send_object(section, bank, index,
-                                    genetx->name, genetx->data);
-                    }
-                }
+    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+        char *filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+        Preset *preset = NULL;
+        uint8_t product;
+        GdigiError error = {0};
+        GdigiStatus status = gdigi_preset_read_xml(filename, &preset, &product, &error);
+        if (status == GDIGI_OK) {
+            const GdigiSession *session = controller_session(app_controller);
+            if (gdigi_session_connected(session) && product != gdigi_session_device(session)->product_id) {
+                status = GDIGI_UNSUPPORTED;
+                g_strlcpy(error.message, "This preset belongs to a different pedal model.", sizeof(error.message));
+            } else if (!gdigi_session_connected(session)) {
+                for (i = 0; i < gdigi_n_supported_devices(); ++i)
+                    if (gdigi_supported_device(i)->product_id == product)
+                        status = controller_use_profile(app_controller, gdigi_supported_device(i));
             }
-            send_message(RECEIVE_PRESET_END, NULL, 0);
-
-            show_store_preset_window(window, preset->name);
-
-            g_string_free(start, TRUE);
-            preset_free(preset);
-            loaded = TRUE;
+            if (status == GDIGI_OK) status = controller_apply_preset(app_controller, preset);
+            gtk_widget_hide(dialog);
+            if (status == GDIGI_OK && gdigi_session_connected(session))
+                show_store_preset_window(window, gdigi_preset_name(preset));
         }
+        if (status != GDIGI_OK) show_error_message(window, error.message[0] ? error.message : gdigi_status_string(status));
+        gdigi_preset_free(preset);
         g_free(filename);
     }
-
     gtk_widget_destroy(dialog);
-    dialog = NULL;
 }
 
 /**
@@ -1378,41 +1014,25 @@ static void action_open_preset_cb(GtkAction *action)
  **/
 static void action_save_preset_cb(GtkAction *action)
 {
-    static GtkWidget *dialog = NULL;
-
-    if (dialog != NULL)
-        return;
-
     GtkWidget *window = g_object_get_data(G_OBJECT(action), "window");
-
-    dialog = gtk_file_chooser_dialog_new("Save Preset", GTK_WINDOW(window),
-                                         GTK_FILE_CHOOSER_ACTION_SAVE,
-                                         "_Cancel", GTK_RESPONSE_CANCEL,
-                                         "_Save", GTK_RESPONSE_ACCEPT,
-                                         NULL);
+    GtkWidget *dialog = gtk_file_chooser_dialog_new("Save Preset", GTK_WINDOW(window),
+        GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-        gchar *filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-
-        if (filename == NULL) {
-            show_error_message(window, "No file name");
-        } else {
-            gchar real_filename[256];
-            GList *list = get_current_preset();
-            Preset *preset = create_preset_from_data(list);
-
-            snprintf(real_filename, 256, "%s.%s",
-                     filename, file_types[product_id].suffix + 2);
-
-            gtk_widget_hide(dialog);
-            write_preset_to_xml(preset, real_filename);
-
-            preset_free(preset);
-            g_free(filename);
+        char *filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+        const GdigiSession *session = controller_session(app_controller);
+        const GdigiPresetFormat *format = gdigi_preset_format(gdigi_session_device(session)->product_id);
+        GdigiError error = {0};
+        if (filename && format) {
+            char *path = g_str_has_suffix(filename, format->pattern+1) ? g_strdup(filename)
+                : g_strdup_printf("%s%s", filename, format->pattern+1);
+            if (gdigi_preset_write_xml(gdigi_session_current(session), format->product, path, &error) != GDIGI_OK)
+                show_error_message(window, error.message);
+            g_free(path);
         }
+        g_free(filename);
     }
-
     gtk_widget_destroy(dialog);
-    dialog = NULL;
 }
 
 /**
@@ -1438,7 +1058,7 @@ static void action_quit_cb(GtkAction *action)
 {
     GtkWidget *window = g_object_get_data(G_OBJECT(action), "window");
 
-    gtk_widget_destroy(window);
+    (void)window;
     gtk_main_quit();
 }
 
@@ -1559,24 +1179,114 @@ static gint widget_tree_key_compare_func(gconstpointer a, gconstpointer b, gpoin
         return -1;
 }
 
+static void gui_rebuild_editor(void)
+{
+    int i, x, selected = effect_notebook ? gtk_notebook_get_current_page(GTK_NOTEBOOK(effect_notebook)) : 0;
+    allow_send = FALSE;
+    if (widget_tree) { g_tree_destroy(widget_tree); widget_tree = NULL; }
+    if (effect_notebook) gtk_widget_destroy(effect_notebook);
+    if (editor_data) g_ptr_array_free(editor_data, TRUE);
+    editor_data = g_ptr_array_new_with_free_func(g_free);
+    effect_notebook = gtk_notebook_new();
+    gtk_box_pack_start(GTK_BOX(editor_parent), effect_notebook, TRUE, TRUE, 2);
+    widget_tree = g_tree_new_full(widget_tree_key_compare_func, NULL, NULL, (GDestroyNotify)widget_tree_elem_free);
+    view_device = gdigi_session_device(controller_session(app_controller));
+    gtk_notebook_set_show_tabs(GTK_NOTEBOOK(effect_notebook), view_device->n_pages > 1);
+    for (i = 0; i < view_device->n_pages; ++i) {
+        const EffectPage *page = &view_device->pages[i];
+        int rows = gui_page_rows(view_device, i);
+        int columns = (page->n_effects + rows - 1) / rows;
+        GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0), *row = NULL;
+        gtk_notebook_append_page(GTK_NOTEBOOK(effect_notebook), vbox, gtk_label_new(page->name));
+        for (x = 0; x < page->n_effects; ++x) {
+            if (x % columns == 0) {
+                row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+                gtk_box_pack_start(GTK_BOX(vbox), row, TRUE, TRUE, 2);
+            }
+            gtk_box_pack_start(GTK_BOX(row), create_vbox(page->effects[x].effect,
+                page->effects[x].amt, page->effects[x].label), TRUE, TRUE, 2);
+        }
+    }
+    gui_render_state();
+    gtk_widget_show_all(effect_notebook);
+    gtk_notebook_set_current_page(GTK_NOTEBOOK(effect_notebook), selected);
+    allow_send = TRUE;
+}
+static void gui_view_event(GdigiController *controller, const GdigiEvent *event, void *data)
+{
+    const GdigiSession *session = controller_session(controller);
+    (void)data;
+    switch (event->type) {
+    case GDIGI_EVENT_CONNECTED:
+        if (event->status == GDIGI_UNSUPPORTED) {
+            const Device *compatibility = NULL;
+            if (!unsupported_device_dialog(&compatibility)) {
+                controller_disconnect(controller, GDIGI_UNSUPPORTED);
+                break;
+            }
+            controller_use_profile(controller, compatibility);
+        }
+        gui_rebuild_editor();
+        gtk_window_set_title(GTK_WINDOW(main_window), gdigi_session_device(session)->name);
+        g_object_set_data(G_OBJECT(preset_store), "device", (gpointer)gdigi_session_device(session));
+        gtk_tree_store_clear(preset_store); fill_store(preset_store);
+        break;
+    case GDIGI_EVENT_DISCONNECTED:
+        gtk_window_set_title(GTK_WINDOW(main_window), "gdigi (offline)");
+        gui_rebuild_editor();
+        gtk_tree_store_clear(preset_store); fill_store(preset_store);
+        if (event->status != GDIGI_OK && event->status != GDIGI_UNSUPPORTED)
+            show_error_message(main_window, gdigi_status_string(event->status));
+        break;
+    case GDIGI_EVENT_PARAMETER:
+        if (event->origin == GDIGI_DEVICE) {
+            const Preset *state = event->parameter.position == GLOBAL_POSITION ?
+                gdigi_session_globals(session) : gdigi_session_current(session);
+            const SettingParam *parameter = gdigi_preset_find(state, event->parameter.id, event->parameter.position);
+            if (parameter) apply_setting_param_to_gui(parameter);
+        }
+        break;
+    case GDIGI_EVENT_PRESET:
+        if (view_device != gdigi_session_device(session)) {
+            gui_rebuild_editor();
+            g_object_set_data(G_OBJECT(preset_store), "device", (gpointer)gdigi_session_device(session));
+            gtk_tree_store_clear(preset_store); fill_store(preset_store);
+        } else gui_render_state();
+        break;
+    case GDIGI_EVENT_ASSIGNMENTS: gui_rebuild_editor(); break;
+    case GDIGI_EVENT_PRESET_NAMES:
+        gtk_tree_store_clear(preset_store); fill_store(preset_store);
+        gtk_tree_view_expand_all(GTK_TREE_VIEW(preset_tree));
+        break;
+    case GDIGI_EVENT_ERROR: show_error_message(main_window, gdigi_status_string(event->status)); break;
+    default: break;
+    }
+}
+static gboolean window_delete(GtkWidget *widget, GdkEvent *event, gpointer data)
+{
+    (void)widget; (void)event; (void)data;
+    gtk_main_quit();
+    return TRUE;
+}
+
 /**
  *  Creates main window.
  **/
-void gui_create(Device *device)
+void gui_create(GdigiController *controller)
 {
     GtkWidget *window;
     GtkWidget *vbox;
     GtkWidget *hbox;
     GtkWidget *widget;
-    GtkWidget *notebook;
     GtkWidget *sw;             /* scrolled window to carry preset treeview */
     GdkPixbuf *icon;
 
-    gint x;
-    gint i;
-
+    const Device *device = gdigi_session_device(controller_session(controller));
+    app_controller = controller;
+    controller_set_view(controller, gui_view_event, NULL);
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    if (!gdigi_device_connected())
+    main_window = window;
+    if (!gdigi_session_connected(controller_session(controller)))
         gtk_window_set_title(GTK_WINDOW(window), "gdigi (offline)");
     else if (device && device->name)
         gtk_window_set_title(GTK_WINDOW(window), device->name);
@@ -1592,6 +1302,43 @@ void gui_create(Device *device)
     icon = gdk_pixbuf_new_from_inline(-1, gdigi_icon, FALSE, NULL);
     G_GNUC_END_IGNORE_DEPRECATIONS
     gtk_window_set_icon(GTK_WINDOW(window), icon);
+    gtk_window_set_default_icon(icon);
+
+#ifdef __APPLE__
+    if (icon != NULL) {
+        gchar *buffer = NULL;
+        gsize buffer_size = 0;
+        GdkPixbuf *square = NULL;
+        int iw = gdk_pixbuf_get_width(icon);
+        int ih = gdk_pixbuf_get_height(icon);
+        int side = MAX(iw, ih);
+        square = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, side, side);
+        if (square != NULL) {
+            gdk_pixbuf_fill(square, 0x00000000);
+            gdk_pixbuf_copy_area(icon, 0, 0, iw, ih, square,
+                                 (side - iw) / 2, (side - ih) / 2);
+        }
+        if (gdk_pixbuf_save_to_buffer(square ? square : icon, &buffer, &buffer_size,
+                                      "png", NULL, NULL)) {
+            id nsData = ((id (*)(id, SEL, const void *, unsigned long))objc_msgSend)(
+                (id)objc_getClass("NSData"), sel_registerName("dataWithBytes:length:"),
+                buffer, (unsigned long)buffer_size);
+            id nsImage = ((id (*)(id, SEL, id))objc_msgSend)(
+                ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSImage"),
+                                                sel_registerName("alloc")),
+                sel_registerName("initWithData:"), nsData);
+            id nsApp = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSApplication"),
+                                                       sel_registerName("sharedApplication"));
+            ((void (*)(id, SEL, id))objc_msgSend)(nsApp,
+                                                  sel_registerName("setApplicationIconImage:"),
+                                                  nsImage);
+            g_free(buffer);
+        }
+        if (square != NULL) {
+            g_object_unref(square);
+        }
+    }
+#endif
 
     vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(window), vbox);
@@ -1599,7 +1346,7 @@ void gui_create(Device *device)
     add_menubar(window, vbox);
 
     hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_container_add(GTK_CONTAINER(vbox), hbox);
+    gtk_box_pack_start(GTK_BOX(vbox), hbox, TRUE, TRUE, 0);
 
     sw = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -1608,55 +1355,43 @@ void gui_create(Device *device)
     widget = create_preset_tree(device);
     gtk_container_add(GTK_CONTAINER(sw), widget);
 
-    notebook = gtk_notebook_new();
-    gtk_box_pack_start(GTK_BOX(hbox), notebook, TRUE, TRUE, 2);
-
+    preset_tree = widget;
+    editor_parent = hbox;
     knob_anim = gtk_knob_animation_new_from_inline();
-
-    widget_tree = g_tree_new_full(widget_tree_key_compare_func,
-                                  NULL, /* key compare data */
-                                  NULL, /* key destroy func */
-                                  (GDestroyNotify) widget_tree_elem_free);
-
-    gtk_notebook_set_show_tabs(GTK_NOTEBOOK(notebook), device->n_pages > 1 ? TRUE : FALSE);
-
-    for (i = 0; i<device->n_pages; i++) {
-        GtkWidget *label = NULL;
-        vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        label = gtk_label_new(device->pages[i].name);
-
-        gtk_notebook_append_page(GTK_NOTEBOOK(notebook), vbox, label);
-
-        for (x = 0; x<device->pages[i].n_effects; x++) {
-            if ((x % ((device->pages[i].n_effects+1)/device->pages[i].n_rows)) == 0) {
-                hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-                gtk_box_pack_start(GTK_BOX(vbox), hbox, TRUE, TRUE, 2);
-            }
-            widget = create_vbox(device->pages[i].effects[x].effect, device->pages[i].effects[x].amt, device->pages[i].effects[x].label);
-            gtk_box_pack_start(GTK_BOX(hbox), widget, TRUE, TRUE, 2);
+    gui_rebuild_editor();
+    gtk_widget_show_all(window);
+    gtk_window_present(GTK_WINDOW(window));
+    {
+        GdkWindow *gdkwin = gtk_widget_get_window(window);
+        if (gdkwin != NULL) {
+            gdk_window_raise(gdkwin);
+            gdk_window_focus(gdkwin, GDK_CURRENT_TIME);
         }
     }
+#ifdef __APPLE__
+    {
+        id nsApp = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSApplication"),
+                                                   sel_registerName("sharedApplication"));
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(nsApp,
+                                                sel_registerName("activateIgnoringOtherApps:"),
+                                                YES);
+    }
+#endif
 
-    apply_current_preset();
-    gtk_widget_show_all(window);
-
-    g_signal_connect(G_OBJECT(window), "delete_event", G_CALLBACK(gtk_main_quit), NULL);
-
-    /* Get the initial values for the linkable parameters and the globals. */
-    send_message(REQUEST_MODIFIER_LINKABLE_LIST, "\x00\x01", 2);
-    send_message(REQUEST_GLOBAL_PARAMETERS, "\x00\x01", 2);
+    g_signal_connect(G_OBJECT(window), "delete_event", G_CALLBACK(window_delete), NULL);
 }
 
 /**
  *  Frees memory allocated by gui_create which is not explicitly freed when main window is destroyed.
  **/
-void gui_free()
+void gui_free(void)
 {
-    g_tree_destroy(widget_tree);
-    widget_tree = NULL;
-
-    gtk_knob_animation_free(knob_anim);
-    knob_anim = NULL;
+    allow_send = FALSE;
+    g_tree_destroy(widget_tree); widget_tree = NULL;
+    gtk_widget_destroy(main_window); main_window = NULL;
+    g_ptr_array_free(editor_data, TRUE); editor_data = NULL;
+    gtk_knob_animation_free(knob_anim); knob_anim = NULL;
+    app_controller = NULL;
 }
 
 /**
@@ -1666,10 +1401,9 @@ void gui_free()
  *
  *  \return TRUE if user selects "compatibility mode", otherwise FALSE.
  **/
-gboolean unsupported_device_dialog(Device **device)
+gboolean unsupported_device_dialog(const Device **device)
 {
-    extern Device* supported_devices[];
-    extern int n_supported_devices;
+    int n_supported_devices = gdigi_n_supported_devices();
 
     GtkWidget *dialog;
     GtkWidget *label;
@@ -1694,7 +1428,7 @@ gboolean unsupported_device_dialog(Device **device)
     combo_box = gtk_combo_box_text_new();
     for (x=0; x<n_supported_devices; x++) {
         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo_box),
-                                  NULL, supported_devices[x]->name);
+                                  NULL, gdigi_supported_device(x)->name);
     }
 
     gtk_container_add(GTK_CONTAINER(vbox), combo_box);
@@ -1704,8 +1438,8 @@ gboolean unsupported_device_dialog(Device **device)
         gint number = gtk_combo_box_get_active(GTK_COMBO_BOX(combo_box));
         if (number != -1 && number <n_supported_devices) {
             g_message("Starting %s compatibility mode",
-                      supported_devices[number]->name);
-            *device = supported_devices[number];
+                      gdigi_supported_device(number)->name);
+            *device = gdigi_supported_device(number);
             gtk_widget_destroy(dialog);
             return TRUE;
         }
@@ -1722,13 +1456,13 @@ gboolean unsupported_device_dialog(Device **device)
  *
  *  \return Index of the selected device or -1 on failure.
  **/
-gint select_device_dialog (GList *devices)
+gint select_device_dialog(const GdigiMidiDevices *devices)
 {
     GtkWidget *dialog;
     GtkWidget *label;
     GtkWidget *combo_box;
     GtkWidget *vbox;
-    GList     *device;
+    size_t i;
 
     dialog = gtk_dialog_new_with_buttons("Select Digitech device",
                                          NULL, GTK_DIALOG_MODAL,
@@ -1742,13 +1476,9 @@ gint select_device_dialog (GList *devices)
     gtk_container_add(GTK_CONTAINER(vbox), label);
 
     combo_box = gtk_combo_box_text_new();
-    device = g_list_first(devices);
-    while (device != NULL) {
-        char *name = (char *)device->data;
-        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo_box), NULL, name);
-
-        device = g_list_next(device);
-    };
+    for (i = 0; i < devices->count; ++i)
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo_box), NULL, devices->ports[i]);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(combo_box), 0);
 
     gtk_container_add(GTK_CONTAINER(vbox), combo_box);
 

@@ -8,25 +8,40 @@ on:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        compiler: [gcc, clang]
+        include:
+          - os: ubuntu-latest
+            compiler: gcc
+          - os: ubuntu-latest
+            compiler: clang
+          - os: macos-latest
+            compiler: clang
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ matrix.compiler }}
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libasound2-dev libgtk-3-dev libglib2.0-dev libexpat1-dev libxml2-dev
+          sudo apt-get install -y build-essential clang cmake pkgconf libasound2-dev libgtk-3-dev libglib2.0-dev libxml2-dev librsvg2-common
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install gtk+3 glib libxml2
+        run: brew install pkgconf gtk+3 glib libxml2 librsvg
       - name: Build with make
-        env:
-          CC: ${{ matrix.compiler }}
-        run: make
+        run: make PKG_CONFIG=pkgconf
       - name: Build with CMake
         run: |
           cmake -S . -B build-cmake
           cmake --build build-cmake
+      - name: Build the standalone core
+        run: |
+          cmake -S . -B build-core -DGDIGI_BUILD_GUI=OFF -DGDIGI_BUILD_CLI=OFF
+          cmake --build build-core
+      - name: Build the CLI without GTK or MIDI
+        run: |
+          cmake -S . -B build-cli -DGDIGI_BUILD_GUI=OFF -DGDIGI_CLI_MIDI=OFF
+          cmake --build build-cli
+          ./build-cli/gdigi-cli list

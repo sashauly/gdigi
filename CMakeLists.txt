@@ -1,68 +1,68 @@
 cmake_minimum_required(VERSION 3.16)
 project(gdigi LANGUAGES C)
-
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
-
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(GDIGI_STRICT "Enable strict compiler warnings" OFF)
+option(GDIGI_BUILD_GUI "Build the GTK frontend" ON)
+option(GDIGI_BUILD_CLI "Build the command-line frontend" ON)
+option(GDIGI_CLI_MIDI "Enable MIDI enumeration in the CLI" ON)
 if(GDIGI_STRICT)
     add_compile_options(-Wextra -Wpedantic -Werror)
 endif()
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+add_compile_options(-Wall)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
-pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gio-2.0 gthread-2.0)
-pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
+add_library(gdigi_core STATIC src/core/common.c src/core/device.c src/core/effects.c
+    src/core/preset.c src/core/protocol.c src/core/session.c)
+set_target_properties(gdigi_core PROPERTIES OUTPUT_NAME gdigi)
+target_include_directories(gdigi_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-# Generated icon header
-set(ICON_PNG "${CMAKE_CURRENT_SOURCE_DIR}/images/icon.png")
-set(ICON_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/images/gdigi_icon.h")
-add_custom_command(
-    OUTPUT "${ICON_HEADER}"
-    COMMAND gdk-pixbuf-csource --raw --name=gdigi_icon "${ICON_PNG}" > "${ICON_HEADER}"
-    DEPENDS "${ICON_PNG}"
-    VERBATIM
-)
-add_custom_target(gdigi_icon_header DEPENDS "${ICON_HEADER}")
-
-set(SOURCES
-    src/gdigi.c
-    src/gui.c
-    src/effects.c
-    src/preset.c
-    src/preset_xml.c
-    src/gtkknob.c
-    src/midi.c
-)
-
-add_executable(gdigi ${SOURCES})
-add_dependencies(gdigi gdigi_icon_header)
-
-target_include_directories(gdigi PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-
-target_compile_options(gdigi PRIVATE -Wall)
-
-target_link_libraries(gdigi PRIVATE
-    PkgConfig::GTK3
-    PkgConfig::GLIB
-    PkgConfig::LIBXML2
-    expat
-    m
-)
-
-if(APPLE)
-    target_link_libraries(gdigi PRIVATE "-framework CoreMIDI" "-framework CoreFoundation")
-else()
-    target_link_libraries(gdigi PRIVATE asound)
-    target_link_options(gdigi PRIVATE -Wl,--as-needed)
+if(GDIGI_BUILD_GUI OR GDIGI_BUILD_CLI)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
+    add_library(gdigi_xml STATIC src/formats/preset_xml.c)
+    target_link_libraries(gdigi_xml PUBLIC gdigi_core PRIVATE PkgConfig::LIBXML2)
 endif()
-
-install(TARGETS gdigi RUNTIME DESTINATION bin)
-install(FILES data/gdigi.desktop DESTINATION share/applications)
-install(FILES images/gdigi.png DESTINATION share/icons)
-install(FILES docs/man/gdigi.1 DESTINATION share/man/man1)
+if(GDIGI_BUILD_GUI OR (GDIGI_BUILD_CLI AND GDIGI_CLI_MIDI))
+    find_package(Threads REQUIRED)
+    if(APPLE)
+        set(MIDI_SOURCE src/midi/coremidi.c)
+    else()
+        set(MIDI_SOURCE src/midi/alsa.c)
+    endif()
+    add_library(gdigi_midi STATIC src/midi/devices.c ${MIDI_SOURCE})
+    target_include_directories(gdigi_midi PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(gdigi_midi PRIVATE Threads::Threads)
+    if(APPLE)
+        target_link_libraries(gdigi_midi PRIVATE "-framework CoreMIDI" "-framework CoreFoundation")
+    else()
+        target_link_libraries(gdigi_midi PRIVATE asound)
+    endif()
+endif()
+if(GDIGI_BUILD_GUI)
+    pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
+    find_program(PIXBUF_CSOURCE gdk-pixbuf-csource REQUIRED)
+    set(ICON_HEADER "${CMAKE_CURRENT_BINARY_DIR}/images/gdigi_icon.h")
+    add_custom_command(OUTPUT "${ICON_HEADER}"
+        COMMAND "${CMAKE_COMMAND}" -DGENERATOR=${PIXBUF_CSOURCE}
+            -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/images/icon.png -DOUTPUT=${ICON_HEADER}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate_icon.cmake"
+        DEPENDS images/icon.png scripts/generate_icon.cmake VERBATIM)
+    add_executable(gdigi src/ui/main.c src/ui/controller.c src/ui/layout.c
+        src/ui/gui.c src/ui/gtkknob.c "${ICON_HEADER}")
+    target_include_directories(gdigi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(gdigi PRIVATE gdigi_xml gdigi_midi PkgConfig::GTK3 m)
+    install(TARGETS gdigi RUNTIME DESTINATION bin)
+    install(FILES data/gdigi.desktop DESTINATION share/applications)
+    install(FILES images/gdigi.png DESTINATION share/icons)
+    install(FILES docs/man/gdigi.1 DESTINATION share/man/man1)
+endif()
+if(GDIGI_BUILD_CLI)
+    add_executable(gdigi-cli src/cli/main.c)
+    target_compile_definitions(gdigi-cli PRIVATE GDIGI_WITH_MIDI=$<BOOL:${GDIGI_CLI_MIDI}>)
+    target_link_libraries(gdigi-cli PRIVATE gdigi_xml)
+    if(GDIGI_CLI_MIDI)
+        target_link_libraries(gdigi-cli PRIVATE gdigi_midi)
+    endif()
+endif()

@@ -17,7 +17,8 @@
 #ifndef GDIGI_EFFECTS_H
 #define GDIGI_EFFECTS_H
 
-#include <glib.h>
+#include "gdigi_ids.h"
+#include "gdigi_types.h"
 
 typedef enum {
   VALUE_TYPE_PLAIN  = 0,      /**< value displayed directly */
@@ -32,66 +33,58 @@ typedef enum {
 } ValueType;
 
 typedef struct _EffectValues {
-    gdouble min;    /**< Minumum value */
-    gdouble max;    /**< Maximum value */
-    gint type;      /**< value type bitmask (ValueType) */
+    double min;    /**< Minumum value */
+    double max;    /**< Maximum value */
+    int type;      /**< value type bitmask (ValueType) */
 
-    GStrv labels;   /**< value labels */
-    gint offset;    /**< value offset */
-    gdouble step;   /**< value step */
-    gchar *suffix;  /**< value suffix */
+    const char *const *labels;   /**< value labels */
+    int offset;    /**< value offset */
+    double step;   /**< value step */
+    const char *suffix;  /**< value suffix */
 
-    struct _EffectValues *extra;
+    const struct _EffectValues *extra;
                     /**< additional value range,
                          use it when there're different range types */
-    gint decimal;   /**< amount of decimal places to display */
+    int decimal;   /**< amount of decimal places to display */
 } EffectValues;
 
 typedef struct {
-    gchar *label;         /**< Parameter name */
-    guint id;             /**< ID (to set parameter) */
-    guint position;       /**< position */
-    EffectValues *values; /**< valid parameter values */
+    const char *label;         /**< Parameter name */
+    unsigned int id;             /**< ID (to set parameter) */
+    unsigned int position;       /**< position */
+    const EffectValues *values; /**< valid parameter values */
 } EffectSettings;
 
 typedef struct {
-    guint type;                /**< value (type) */
-    gchar *label;              /**< Effect name */
-    EffectSettings *settings;  /**< possible parameters */
-    gint settings_amt;         /**< possible parameters length */
+    unsigned int type;                /**< value (type) */
+    const char *label;              /**< Effect name */
+    const EffectSettings *settings;  /**< possible parameters */
+    int settings_amt;         /**< possible parameters length */
 } EffectGroup;
 
 typedef struct {
-    gchar *label;       /**< Group label */
-    guint id;           /**< ID to set effect on/off, or if it isn't on/off group then -1 */
-    guint type;         /**< ID to set effect type */
-    guint position;     /**< position */
-    EffectGroup *group; /**< possible effect types */
-    gint group_amt;     /**< possible effect types length */
+    const char *label;       /**< Group label */
+    unsigned int id;           /**< ID to set effect on/off, or if it isn't on/off group then -1 */
+    unsigned int type;         /**< ID to set effect type */
+    unsigned int position;     /**< position */
+    const EffectGroup *group; /**< possible effect types */
+    int group_amt;     /**< possible effect types length */
 } Effect;
 
 typedef struct {
-    gchar *label;   /**< base effect name */
-    Effect *effect; /**< list of supported effects */
-    gint amt;       /**< list of supported effects length */
+    const char *label;   /**< base effect name */
+    const Effect *effect; /**< list of supported effects */
+    int amt;       /**< list of supported effects length */
 } EffectList;
 
 typedef struct {
-    guint type;         /**< ID to set effect type */
-    guint position;
-    EffectGroup *group;
-    gint group_amt;
-} ModifierGroup;
-
-typedef struct {
-    gchar *name;
-    EffectList *effects;
-    gint n_effects;
-    gint n_rows;
+    const char *name;
+    const EffectList *effects;
+    int n_effects;
 } EffectPage;
 
 typedef struct {
-    gchar *name;
+    const char *name;
     PresetBank bank;
 } Banks;
 
@@ -108,25 +101,21 @@ enum product_id {
 };
 
 typedef struct {
-    gchar *name;
+    const char *name;
     unsigned char family_id;
     unsigned char product_id;
-    EffectPage *pages;
-    gint n_pages;
-    Banks *banks;
-    gint n_banks;
+    const EffectPage *pages;
+    int n_pages;
+    const Banks *banks;
+    int n_banks;
 } Device;
 
-gchar *get_position(guint position);
-void update_modifier_linkable_list(GString* msg);
-extern ModifierGroup *ModifierLinkableList;
-EffectGroup *get_modifier_group(void);
-guint get_modifier_amt(void);
-void get_values_info(EffectValues *values,
-                     gdouble *min, gdouble *max, gboolean *custom);
-gboolean get_device_info(unsigned char device_id, unsigned char family_id,
-                         unsigned char product_id,
-                         Device **device);
+const char *get_position(unsigned int position);
+const char *gdigi_modifier_label(unsigned int id, unsigned int position,
+                                const EffectValues **values);
+void get_values_info(const EffectValues *values, double *min, double *max, int *custom);
+const Device *gdigi_find_device(unsigned char family_id, unsigned char product_id);
+size_t gdigi_n_supported_devices(void);
+const Device *gdigi_supported_device(size_t index);
 
-
-#endif /* GDIGI_EFFECTS_H */
+#endif
